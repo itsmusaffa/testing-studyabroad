@@ -1,0 +1,41 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using StudyAbroadSystem.Data;
+using StudyAbroadSystem.Models;
+using StudyAbroadSystem.ViewModels;
+namespace StudyAbroadSystem.Controllers;
+
+[Authorize]
+public class TutorsController(ApplicationDbContext db) : Controller
+{
+    private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
+    [HttpGet] public async Task<IActionResult> Index(string? q)
+    {
+        q = q?.Trim(); if (q?.Length > 100) q = q[..100];
+        var profiles = db.TutorProfiles.AsNoTracking().Where(x => x.IsDiscoverable);
+        if (!string.IsNullOrWhiteSpace(q)) profiles = profiles.Where(x => x.DisplayName.Contains(q));
+        return View(new TutorDirectoryPage { Query = q, Profiles = await profiles.OrderBy(x => x.DisplayName).Take(100).ToListAsync() });
+    }
+    [HttpGet, Authorize(Roles = AppRoles.Tutor)] public async Task<IActionResult> Profile()
+    {
+        var id = CurrentUserId; if (id is null) return Forbid();
+        var p = await db.TutorProfiles.AsNoTracking().SingleOrDefaultAsync(x => x.UserId == id);
+        return View(new TutorProfileInput { DisplayName = p?.DisplayName ?? "", Expertise = p?.Expertise, HourlyRateBdt = p?.HourlyRateBdt, IsDiscoverable = p?.IsDiscoverable ?? false });
+    }
+    [HttpPost, Authorize(Roles = AppRoles.Tutor), ValidateAntiForgeryToken] public async Task<IActionResult> Profile(TutorProfileInput input)
+    {
+        var id = CurrentUserId; if (id is null) return Forbid();
+        input.DisplayName = input.DisplayName?.Trim() ?? "";
+        input.Expertise = string.IsNullOrWhiteSpace(input.Expertise) ? null : input.Expertise.Trim();
+        if (input.DisplayName.Length is 0 or > 100) ModelState.AddModelError(nameof(input.DisplayName), "Enter a display name of up to 100 characters.");
+        if (input.Expertise?.Length > 500) ModelState.AddModelError(nameof(input.Expertise), "Expertise must be no more than 500 characters.");
+        if (input.HourlyRateBdt < 0) ModelState.AddModelError(nameof(input.HourlyRateBdt), "The rate cannot be negative.");
+        if (!ModelState.IsValid) return View(input);
+        var p = await db.TutorProfiles.SingleOrDefaultAsync(x => x.UserId == id);
+        if (p is null) { p = new TutorProfile { UserId = id }; db.TutorProfiles.Add(p); }
+        p.DisplayName = input.DisplayName; p.Expertise = input.Expertise; p.HourlyRateBdt = input.HourlyRateBdt; p.IsDiscoverable = input.IsDiscoverable;
+        await db.SaveChangesAsync(); TempData["Notice"] = "Your tutor profile was saved."; return RedirectToAction(nameof(Profile));
+    }
+}

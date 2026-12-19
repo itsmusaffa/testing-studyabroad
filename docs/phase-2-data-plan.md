@@ -1,0 +1,45 @@
+# Phase 2: data-model and migration safety plan
+
+Status: **partial and unverified**. No project database has been created, opened, migrated, backed up or modified during this phase. An isolated Python in-memory SQLite database was used only to check the display-name SQL expression; it contained synthetic strings and ceased to exist when the process ended. The .NET SDK and EF migration tooling are unavailable in this environment. There are no existing migrations or model snapshot in the repository. No schema change has been applied.
+
+## Current baseline
+
+The project uses ASP.NET Core Identity with EF Core and SQLite. `Program.cs` creates a new database only when explicitly invoked with `--init-demo`; it uses `EnsureCreated`, not migrations. The seeder contains fictional institutions, programmes, scholarships and mentors and real country names. No demo accounts are seeded. The current repository has no database file detected by a filename search; this does not establish whether an owner has databases elsewhere.
+
+## Model foundation added in this phase
+
+- `StudentProfile` is keyed by Identity user ID, with a required display name; one profile can exist per user. A SQLite check constrains the trimmed display name to 1–100 characters. Server-side validation must still reject unsuitable Unicode whitespace and enforce any future content rules. No sensitive personal fields have been added.
+- `UniversityShortlistEntry` connects an Identity user to a university. A unique `(UserId, UniversityId)` index is intended to prevent duplicate university bookmarks for one user. Its timestamp is populated by server code; future request models must not permit the client to set it.
+- Both user relationships and the university relationship specify `Restrict` deletion. This deliberately avoids silently cascading deletion of student data; a documented retention/deletion workflow is still needed.
+- Preliminary profile and shortlist controllers and views derive the user ID from the authenticated principal and include ownership filters; they are unbuilt and untested through HTTP. A student-specific role policy has not been implemented. Foreign keys and unique indexes do not provide authorisation.
+- All constraints, foreign-key enforcement, SQLite behaviour, schema shape and compilation remain **untested**. EF validation attributes are not a substitute for server validation; SQLite does not enforce every declared maximum length on its own.
+
+## Deferred design decisions
+
+Programme-level shortlist/comparison, applications and statuses, eligibility rules, document metadata/retention, tutor rates and bookings, alumni privacy, administrative actions and payment state all require business rules and security review before their schema is finalised. In particular, do not infer an hourly rate or payment amount from fictional mentor records. Do not add uploaded document contents or real student data to demo records. Agree role provisioning and state transitions before implementing them.
+
+## Migration and data safety
+
+1. Before making schema changes to an existing database, identify its exact path, owner, application/schema version and whether it was produced by `EnsureCreated`. Do not assume that the absence of a file in this checkout means no data exists elsewhere.
+2. Explain proposed schema changes and rollback/data-retention effects; obtain separate approval. Create and verify a consistent backup appropriate for SQLite, including safe handling of active connections and WAL state. Never copy only a live main database file and assume it is a complete backup.
+3. Obtain approval for a compatible `dotnet-ef` tool and EF Core Design package if needed; neither is currently in the project. Install or use them only after approval. Generate a migration and inspect both its up and down operations, constraints and SQL before use. Do not add unreviewed migration history or run automatic migrations at startup.
+4. `EnsureCreated` databases have no EF migration history. Do not simply run an initial migration against such a database: it may try to recreate existing tables. Design and test an explicit, non-destructive baselining or data-copy procedure on an approved disposable **copy**, compare row counts and representative synthetic records, and verify restoration from backup. Existing data, Identity keys and schema may vary; decide the procedure only after inspecting the actual database.
+5. First test on an explicitly approved, isolated disposable database/copy. Verify uniqueness, check constraints, foreign keys, non-cascading deletion, upgrade and rollback. SQLite may rebuild tables for some alterations, and a down migration may be destructive: review generated SQL and do not rely on rollback to restore data.
+6. Only after evidence and specific approval, apply the reviewed change to an existing database with a verified backup and a recovery plan. Never delete or reset a database to make a migration pass.
+
+For a *new* demo database, the current opt-in `--init-demo` path will use whatever model is present when run. It refuses an existing target file, but the path and potential partial-initialisation behaviour must still be reviewed and tested before use. It is not an EF migrations baseline.
+
+## Isolated test harness
+
+`StudyAbroadSystem.Tests` includes executable checks that create only an in-memory SQLite database, explicitly enable foreign keys, and exercise EF-created tables with synthetic users and fictional catalogue data. They cover seed counts and sample labels, profile checks, owner foreign keys, restricted owner deletion, shortlist uniqueness and owner isolation. These checks have not been built or run because the .NET SDK is unavailable. They use `EnsureCreated` and are **not migration, upgrade, rollback, HTTP authorisation or real SMTP tests**. The production/demo connection string is not used.
+
+## Acceptance checklist
+
+- [x] Proposed minimum profile and university-shortlist model documented; unimplemented roles and business rules identified.
+- [x] No database operation or destructive migration performed in this phase.
+- [ ] Build and EF model creation verified on the requested .NET SDK.
+- [ ] Migration and snapshot created with approved tooling, then reviewed.
+- [ ] Existing `EnsureCreated` data migration/baseline strategy tested against an approved disposable copy.
+- [ ] Constraints, uniqueness, relationships, deletion and rollback verified with actual SQLite.
+- [ ] Ownership, authorisation, privacy, retention and audit behaviour implemented and tested.
+- [ ] All in-scope domain entities, validation rules and seeding reviewed against agreed business rules.

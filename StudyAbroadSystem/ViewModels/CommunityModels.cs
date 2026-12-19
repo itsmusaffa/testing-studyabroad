@@ -1,0 +1,62 @@
+using System.ComponentModel.DataAnnotations;
+using StudyAbroadSystem.Models;
+namespace StudyAbroadSystem.ViewModels;
+public class AlumniProfileInput
+{
+    [Required, StringLength(100)] public string DisplayName { get; set; } = "";
+    [StringLength(500)] public string? Introduction { get; set; }
+    public bool IsDiscoverable { get; set; }
+}
+public class AlumniDirectoryPage
+{
+    public string? Query { get; init; }
+    public IReadOnlyList<AlumniProfile> Profiles { get; init; } = Array.Empty<AlumniProfile>();
+    public IReadOnlyList<ConnectRequest> MyRequests { get; init; } = Array.Empty<ConnectRequest>();
+}
+public class RoleGrantInput
+{
+    [Required, StringLength(450)] public string UserId { get; set; } = "";
+    [Required, StringLength(20)] public string Role { get; set; } = "";
+}
+public class TutorProfileInput
+{
+    [Required, StringLength(100)] public string DisplayName { get; set; } = "";
+    [StringLength(500)] public string? Expertise { get; set; }
+    [Range(0, int.MaxValue)] public int? HourlyRateBdt { get; set; }
+    public bool IsDiscoverable { get; set; }
+}
+public class BookingInput
+{
+    [Required, StringLength(450)] public string TutorUserId { get; set; } = "";
+    [Required, StringLength(16)] public string StartUtc { get; set; } = "";
+    [Range(1, 1440)] public int DurationMinutes { get; set; }
+}
+public class RescheduleInput
+{
+    [Range(1, int.MaxValue)] public int Id { get; set; }
+    [Required, StringLength(16)] public string StartUtc { get; set; } = "";
+    [Range(1, 1440)] public int DurationMinutes { get; set; }
+}
+public class TutorDirectoryPage
+{
+    public string? Query { get; init; }
+    public IReadOnlyList<TutorProfile> Profiles { get; init; } = Array.Empty<TutorProfile>();
+}
+
+public class ExperienceInput
+{
+    public int Id { get; set; }
+    [Required, StringLength(150)] public string Title { get; set; } = "";
+    [Required, StringLength(3000)] public string Body { get; set; } = "";
+}
+public class MessageInput
+{
+    [Range(1, int.MaxValue)] public int ConnectionId { get; set; }
+    [Required, StringLength(2000)] public string Body { get; set; } = "";
+}
+public class ConversationPage
+{
+    public int ConnectionId { get; init; }
+    public string CurrentUserId { get; init; } = "";
+    public IReadOnlyList<ConnectionMessage> Messages { get; init; } = Array.Empty<ConnectionMessage>();
+}

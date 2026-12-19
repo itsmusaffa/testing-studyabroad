@@ -1,0 +1,679 @@
+// Dependency-free executable integration checks; the SQLite database exists only in memory.
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ViewFeatures;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.DependencyInjection;
+using StudyAbroadSystem.Controllers;
+using StudyAbroadSystem.Data;
+using StudyAbroadSystem.Models;
+using StudyAbroadSystem.ViewModels;
+
+var failures = new List<string>();
+var total = 0;
+await Run("profile uses the authenticated user", ProfileIsOwned);
+await Run("shortlist rejects another user's entry", CannotRemoveAnotherUsersEntry);
+await Run("shortlist reads are owner scoped", ReadsAreOwnerScoped);
+await Run("shortlist prevents duplicate user and university pairs", DuplicateIsRejected);
+await Run("student endpoints declare authorisation and antiforgery", SecurityAttributesDeclared);
+await Run("fictional demo seed has expected records and no accounts", DemoSeedIsFictionalAndComplete);
+await Run("profile database check rejects whitespace", EmptyProfileIsRejected);
+await Run("shortlists require an existing user", MissingOwnerIsRejected);
+await Run("restrict prevents deleting an owner with saved data", OwnerDeletionIsRestricted);
+await Run("two users can shortlist the same institution", SeparateUsersCanSaveSameUniversity);
+await Run("planning records use the authenticated owner", PlanningRecordIsOwned);
+await Run("planning records cannot be updated by another user", PlanningRecordRejectsOtherUser);
+await Run("planning rejects invalid categories and progress", PlanningRejectsInvalidValues);
+await Run("Identity confirmation, student role and reset token replay", IdentityConfirmationAndReplay);
+await Run("application tracker enforces owner isolation", ApplicationOwnerIsolation);
+await Run("application tracker refuses stale and invalid status changes", ApplicationStatusValidation);
+await Run("alumni connection is owner-scoped and state-checked", AlumniConnectionState);
+await Run("hidden alumni profiles do not appear in the directory", HiddenAlumniAreNotDiscoverable);
+await Run("admin role grant is restricted and audited", AdminGrantIsAudited);
+await Run("local FAQ returns no invented answer for unknown search", FaqUnknownReturnsEmpty);
+await Run("booking state changes require the owning tutor", BookingOwnerAndState);
+await Run("overlapping tutor bookings cannot both be accepted", BookingRejectsOverlap);
+await Run("student rescheduling releases acceptance and awaits review", BookingRescheduleResetsStatus);
+await Run("tutor profile visibility is controlled by its owner", TutorProfileVisibility);
+await Run("alumni profile defaults to private for its owner", AlumniProfileIsOwnerScoped);
+await Run("comparison includes only the current student's shortlist", ComparisonIsOwnerScoped);
+await Run("experience posts respect ownership and discoverability", ExperiencesRespectPrivacy);
+await Run("admin verification requires a different confirmed alumni account", AlumniVerificationIsAudited);
+await Run("document metadata is owner scoped and stale edits are rejected", DocumentMetadataOwnership);
+await Run("notification inbox and read action are owner scoped", NotificationsArePrivate);
+await Run("messages require accepted connection membership and stop after disconnect", ConversationPrivacy);
+Console.WriteLine($"{total - failures.Count}/{total} checks passed.");
+if (failures.Count > 0) { foreach (var failure in failures) Console.Error.WriteLine(failure); return 1; }
+return 0;
+
+async Task Run(string name, Func<Task> test)
+{
+    total++;
+    try { await test(); Console.WriteLine($"PASS {name}"); }
+    catch (Exception ex) { failures.Add($"FAIL {name}: {ex.GetType().Name}: {ex.Message}"); }
+}
+
+static async Task<(SqliteConnection Connection, ApplicationDbContext Db)> Setup()
+{
+    var connection = new SqliteConnection("Data Source=:memory:;Foreign Keys=True");
+    await connection.OpenAsync();
+    var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(connection).Options;
+    var db = new ApplicationDbContext(options);
+    await db.Database.EnsureCreatedAsync();
+    db.Users.AddRange(new ApplicationUser { Id = "student-a", UserName = "a@example.invalid" }, new ApplicationUser { Id = "student-b", UserName = "b@example.invalid" });
+    var country = new Country { Name = "Sample country" };
+    country.Universities.Add(new University { Name = "Sample university", City = "Sample city" });
+    db.Countries.Add(country);
+    await db.SaveChangesAsync();
+    return (connection, db);
+}
+static StudentController Controller(ApplicationDbContext db, string id)
+{
+    var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+    return new StudentController(db)
+    {
+        ControllerContext = new ControllerContext { HttpContext = context },
+        TempData = new TempDataDictionary(context, new MemoryTempDataProvider())
+    };
+}
+static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
+
+static async Task ProfileIsOwned()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var result = await Controller(db, "student-a").Profile(new StudentProfileInput { DisplayName = "  Sample  " });
+        Require(result is RedirectToActionResult, "Expected redirect after save.");
+        var profile = await db.StudentProfiles.SingleAsync();
+        Require(profile.UserId == "student-a" && profile.DisplayName == "Sample", "Profile owner or value incorrect.");
+    }
+}
+static async Task CannotRemoveAnotherUsersEntry()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var university = await db.Universities.SingleAsync();
+        var entry = new UniversityShortlistEntry { UserId = "student-b", UniversityId = university.Id };
+        db.UniversityShortlistEntries.Add(entry); await db.SaveChangesAsync();
+        var result = await Controller(db, "student-a").RemoveFromShortlist(entry.Id);
+        Require(result is NotFoundResult && await db.UniversityShortlistEntries.CountAsync() == 1, "Another user's record was removed or disclosed.");
+    }
+}
+static async Task ReadsAreOwnerScoped()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var university = await db.Universities.SingleAsync();
+        db.UniversityShortlistEntries.Add(new UniversityShortlistEntry { UserId = "student-b", UniversityId = university.Id });
+        await db.SaveChangesAsync();
+        var result = await Controller(db, "student-a").Shortlist() as ViewResult;
+        Require(result?.Model is ShortlistPage page && page.Entries.Count == 0, "Another user's shortlist was visible.");
+    }
+}
+static async Task DuplicateIsRejected()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var university = await db.Universities.SingleAsync();
+        db.UniversityShortlistEntries.Add(new UniversityShortlistEntry { UserId = "student-a", UniversityId = university.Id });
+        await db.SaveChangesAsync();
+        db.UniversityShortlistEntries.Add(new UniversityShortlistEntry { UserId = "student-a", UniversityId = university.Id });
+        try { await db.SaveChangesAsync(); }
+        catch (DbUpdateException ex) when (ex.InnerException is SqliteException { SqliteExtendedErrorCode: 2067 }) { return; }
+        throw new InvalidOperationException("Duplicate was accepted.");
+    }
+}
+static async Task DemoSeedIsFictionalAndComplete()
+{
+    await using var connection = new SqliteConnection("Data Source=:memory:;Foreign Keys=True");
+    await connection.OpenAsync();
+    var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(connection).Options;
+    await using var db = new ApplicationDbContext(options);
+    await db.Database.EnsureCreatedAsync();
+    await DemoSeeder.SeedAsync(db);
+    Require(await db.Countries.CountAsync() == 8, "Expected 8 countries.");
+    Require(await db.Universities.CountAsync() == 24, "Expected 24 sample institutions.");
+    Require(await db.Programmes.CountAsync() == 48, "Expected 48 sample programmes.");
+    Require(await db.Scholarships.CountAsync() == 24, "Expected 24 sample scholarships.");
+    Require(await db.Mentors.CountAsync() == 8, "Expected 8 sample mentors.");
+    Require(await db.Users.CountAsync() == 0, "The demo seeder must not provision accounts.");
+    Require(await db.Universities.AllAsync(x => x.Name.StartsWith("Sample ")), "Institution not labelled as sample.");
+    Require(await db.Programmes.AllAsync(x => x.Name.StartsWith("Sample ")), "Programme not labelled as sample.");
+    Require(await db.Scholarships.AllAsync(x => x.Name.StartsWith("Sample ")), "Scholarship not labelled as sample.");
+    Require(await db.Mentors.AllAsync(x => x.Name.StartsWith("Sample ")), "Mentor not labelled as sample.");
+}
+static async Task EmptyProfileIsRejected()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.StudentProfiles.Add(new StudentProfile { UserId = "student-a", DisplayName = "   " });
+        try { await db.SaveChangesAsync(); }
+        catch (DbUpdateException ex) when (ex.InnerException is SqliteException { SqliteExtendedErrorCode: 275 }) { return; }
+        throw new InvalidOperationException("A whitespace-only display name was accepted.");
+    }
+}
+static async Task MissingOwnerIsRejected()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var university = await db.Universities.SingleAsync();
+        db.UniversityShortlistEntries.Add(new UniversityShortlistEntry { UserId = "missing-user", UniversityId = university.Id });
+        try { await db.SaveChangesAsync(); }
+        catch (DbUpdateException ex) when (ex.InnerException is SqliteException { SqliteExtendedErrorCode: 787 }) { return; }
+        throw new InvalidOperationException("A shortlist entry with a missing owner was accepted.");
+    }
+}
+static async Task OwnerDeletionIsRestricted()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.StudentProfiles.Add(new StudentProfile { UserId = "student-a", DisplayName = "Sample Student" });
+        await db.SaveChangesAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM [AspNetUsers] WHERE [Id] = $id";
+        command.Parameters.AddWithValue("$id", "student-a");
+        try { await command.ExecuteNonQueryAsync(); }
+        catch (SqliteException ex) when (ex.SqliteErrorCode == 19)
+        {
+            Require(await db.StudentProfiles.CountAsync() == 1, "Profile disappeared after restricted delete.");
+            Require(await db.Users.AnyAsync(x => x.Id == "student-a"), "Owner disappeared after restricted delete.");
+            return;
+        }
+        throw new InvalidOperationException("An owner with a profile was deleted.");
+    }
+}
+static async Task SeparateUsersCanSaveSameUniversity()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var university = await db.Universities.SingleAsync();
+        db.UniversityShortlistEntries.AddRange(
+            new UniversityShortlistEntry { UserId = "student-a", UniversityId = university.Id },
+            new UniversityShortlistEntry { UserId = "student-b", UniversityId = university.Id });
+        await db.SaveChangesAsync();
+        Require(await db.UniversityShortlistEntries.CountAsync() == 2, "Both owners should be able to save the institution.");
+    }
+}
+static PlanningController Planning(ApplicationDbContext db, string id)
+{
+    var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+    return new PlanningController(db)
+    {
+        ControllerContext = new ControllerContext { HttpContext = context },
+        TempData = new TempDataDictionary(context, new MemoryTempDataProvider())
+    };
+}
+static async Task PlanningRecordIsOwned()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var result = await Planning(db, "student-a").Create(new PlanningInput { Title = "  Sample reminder  ", Category = PlanningCategory.Application });
+        Require(result is RedirectToActionResult, "Expected a redirect after creation.");
+        var entry = await db.PlanningEntries.SingleAsync();
+        Require(entry.UserId == "student-a" && entry.Title == "Sample reminder" && entry.Status == PlanningStatus.NotStarted, "Owner or default progress is incorrect.");
+        var otherView = await Planning(db, "student-b").Index() as ViewResult;
+        Require(otherView?.Model is PlanningPage page && page.Entries.Count == 0, "Another account could see the reminder.");
+    }
+}
+static async Task PlanningRecordRejectsOtherUser()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var item = new PlanningEntry { UserId = "student-b", Title = "Sample reminder", Category = PlanningCategory.Document };
+        db.PlanningEntries.Add(item); await db.SaveChangesAsync();
+        var result = await Planning(db, "student-a").SetStatus(item.Id, PlanningStatus.Complete);
+        Require(result is NotFoundResult && item.Status == PlanningStatus.NotStarted, "Another user's status was changed or disclosed.");
+    }
+}
+static async Task PlanningRejectsInvalidValues()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var controller = Planning(db, "student-a");
+        var result = await controller.Create(new PlanningInput { Title = "Sample", Category = (PlanningCategory)999 });
+        Require(result is ViewResult && await db.PlanningEntries.CountAsync() == 0, "Invalid category was accepted.");
+        Require(await Planning(db, "student-a").SetStatus(1, (PlanningStatus)999) is BadRequestResult, "Invalid status was accepted.");
+    }
+}
+static async Task IdentityConfirmationAndReplay()
+{
+    await using var connection = new SqliteConnection("Data Source=:memory:;Foreign Keys=True");
+    await connection.OpenAsync();
+    var services = new ServiceCollection();
+    services.AddLogging();
+    services.AddDataProtection();
+    services.AddDbContext<ApplicationDbContext>(options => options.UseSqlite(connection));
+    services.AddIdentity<ApplicationUser, IdentityRole>(options => options.SignIn.RequireConfirmedEmail = true)
+        .AddEntityFrameworkStores<ApplicationDbContext>().AddDefaultTokenProviders();
+    await using var provider = services.BuildServiceProvider();
+    using var scope = provider.CreateScope();
+    var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+    var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+    var roles = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
+    var signIn = scope.ServiceProvider.GetRequiredService<SignInManager<ApplicationUser>>();
+    await db.Database.EnsureCreatedAsync();
+    Require((await roles.CreateAsync(new IdentityRole(AppRoles.Student))).Succeeded, "Student role setup failed.");
+    var user = new ApplicationUser { UserName = "fictional@example.invalid", Email = "fictional@example.invalid" };
+    Require((await users.CreateAsync(user, "LongSynthetic1!Password")).Succeeded, "Synthetic account creation failed.");
+    Require((await users.AddToRoleAsync(user, AppRoles.Student)).Succeeded, "Student role assignment failed.");
+    Require(await users.IsInRoleAsync(user, AppRoles.Student), "Student role missing.");
+    Require(!await signIn.CanSignInAsync(user), "An unconfirmed account was permitted to sign in.");
+    var confirmation = await users.GenerateEmailConfirmationTokenAsync(user);
+    Require((await users.ConfirmEmailAsync(user, confirmation)).Succeeded, "Identity confirmation failed.");
+    Require(await signIn.CanSignInAsync(user), "Confirmed synthetic account could not sign in.");
+    var reset = await users.GeneratePasswordResetTokenAsync(user);
+    Require((await users.ResetPasswordAsync(user, reset, "OtherSynthetic2!Password")).Succeeded, "Reset failed.");
+    Require(!(await users.ResetPasswordAsync(user, reset, "ThirdSynthetic3!Password")).Succeeded, "Reset token replay was accepted.");
+}
+static ApplicationsController Applications(ApplicationDbContext db, string id)
+{
+    var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+    return new ApplicationsController(db)
+    {
+        ControllerContext = new ControllerContext { HttpContext = context },
+        TempData = new TempDataDictionary(context, new MemoryTempDataProvider())
+    };
+}
+static async Task ApplicationOwnerIsolation()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var university = await db.Universities.SingleAsync();
+        var record = new ApplicationRecord { UserId = "student-b", UniversityId = university.Id, ProgrammeDescription = "Fictional programme" };
+        db.ApplicationRecords.Add(record); await db.SaveChangesAsync();
+        var page = await Applications(db, "student-a").Index() as ViewResult;
+        Require(page?.Model is ApplicationPage data && data.Entries.Count == 0, "Another user's application was visible.");
+        var result = await Applications(db, "student-a").SetStatus(record.Id, ReportedApplicationStatus.Planning, ReportedApplicationStatus.Submitted);
+        Require(result is NotFoundResult, "Another user's application was updated or disclosed.");
+        Require((await db.ApplicationRecords.AsNoTracking().SingleAsync()).Status == ReportedApplicationStatus.Planning, "Another user's status changed.");
+    }
+}
+static async Task ApplicationStatusValidation()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var university = await db.Universities.SingleAsync();
+        var record = new ApplicationRecord { UserId = "student-a", UniversityId = university.Id, ProgrammeDescription = "Fictional programme" };
+        db.ApplicationRecords.Add(record); await db.SaveChangesAsync();
+        var controller = Applications(db, "student-a");
+        Require(await controller.SetStatus(record.Id, ReportedApplicationStatus.Planning, (ReportedApplicationStatus)999) is BadRequestResult, "Invalid status was accepted.");
+        await controller.SetStatus(record.Id, ReportedApplicationStatus.Planning, ReportedApplicationStatus.Submitted);
+        await controller.SetStatus(record.Id, ReportedApplicationStatus.Planning, ReportedApplicationStatus.Withdrawn);
+        Require((await db.ApplicationRecords.AsNoTracking().SingleAsync()).Status == ReportedApplicationStatus.Submitted, "A stale status change overwrote a newer update.");
+    }
+}
+static AlumniController Alumni(ApplicationDbContext db, string id, string role)
+{
+    var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, role)], "test")) };
+    return new AlumniController(db)
+    {
+        ControllerContext = new ControllerContext { HttpContext = context },
+        TempData = new TempDataDictionary(context, new MemoryTempDataProvider())
+    };
+}
+static async Task AlumniConnectionState()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.AlumniProfiles.Add(new AlumniProfile { UserId = "student-b", DisplayName = "Fictional alumni", IsDiscoverable = true });
+        await db.SaveChangesAsync();
+        Require(await Alumni(db, "student-a", AppRoles.Student).RequestConnection("student-b") is RedirectToActionResult, "Request did not redirect.");
+        var requestId = await db.ConnectRequests.Select(x => x.Id).SingleAsync();
+        Require(await Alumni(db, "student-a", AppRoles.Alumni).Respond(requestId, ConnectStatus.Accepted) is NotFoundResult, "Non-owner could respond.");
+        Require(await Alumni(db, "student-b", AppRoles.Alumni).Respond(requestId, ConnectStatus.Cancelled) is BadRequestResult, "Invalid response was accepted.");
+        Require(await Alumni(db, "student-b", AppRoles.Alumni).Respond(requestId, ConnectStatus.Accepted) is RedirectToActionResult, "Owner could not accept.");
+        Require(await Alumni(db, "student-a", AppRoles.Student).Cancel(requestId) is NotFoundResult, "An accepted request was cancelled as pending.");
+        Require((await db.ConnectRequests.AsNoTracking().SingleAsync()).Status == ConnectStatus.Accepted, "Accepted status was not preserved.");
+        Require(await db.UserNotifications.CountAsync(x => x.RecipientUserId == "student-b" && x.Target == NotificationTarget.AlumniConnections) == 1, "Alumni notice missing.");
+        Require(await db.UserNotifications.CountAsync(x => x.RecipientUserId == "student-a" && x.Target == NotificationTarget.StudentConnections) == 1, "Student response notice missing.");
+    }
+}
+static async Task HiddenAlumniAreNotDiscoverable()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.AlumniProfiles.Add(new AlumniProfile { UserId = "student-b", DisplayName = "Fictional hidden profile", IsDiscoverable = false });
+        await db.SaveChangesAsync();
+        var result = await Alumni(db, "student-a", AppRoles.Student).Index(null) as ViewResult;
+        Require(result?.Model is AlumniDirectoryPage page && page.Profiles.Count == 0, "Hidden alumni appeared in directory.");
+        Require(await Alumni(db, "student-a", AppRoles.Student).RequestConnection("student-b") is NotFoundResult, "A hidden profile accepted a new request.");
+    }
+}
+static async Task AdminGrantIsAudited()
+{
+    await using var connection = new SqliteConnection("Data Source=:memory:;Foreign Keys=True");
+    await connection.OpenAsync();
+    var services = new ServiceCollection(); services.AddLogging(); services.AddDataProtection();
+    services.AddDbContext<ApplicationDbContext>(options => options.UseSqlite(connection));
+    services.AddIdentity<ApplicationUser, IdentityRole>().AddEntityFrameworkStores<ApplicationDbContext>().AddDefaultTokenProviders();
+    await using var provider = services.BuildServiceProvider();
+    using var scope = provider.CreateScope();
+    var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+    var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+    var roles = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
+    await db.Database.EnsureCreatedAsync();
+    Require((await roles.CreateAsync(new IdentityRole(AppRoles.Tutor))).Succeeded, "Role creation failed.");
+    var target = new ApplicationUser { UserName = "fictional-target@example.invalid", Email = "fictional-target@example.invalid" };
+    Require((await users.CreateAsync(target, "LongSynthetic1!Password")).Succeeded, "Target creation failed.");
+    Require((await users.ConfirmEmailAsync(target, await users.GenerateEmailConfirmationTokenAsync(target))).Succeeded, "Synthetic confirmation failed.");
+    var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "synthetic-admin"), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test")) };
+    var controller = new AdminController(db, users, roles) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+    Require(await controller.GrantRole(new RoleGrantInput { UserId = target.Id, Role = AppRoles.Admin }) is BadRequestResult, "Admin elevation was accepted.");
+    Require(await controller.GrantRole(new RoleGrantInput { UserId = target.Id, Role = AppRoles.Tutor }) is RedirectToActionResult, "Grant failed.");
+    Require(await users.IsInRoleAsync(target, AppRoles.Tutor), "Tutor role was not assigned.");
+    Require(await db.AdminAuditEntries.CountAsync(x => x.ActorUserId == "synthetic-admin" && x.TargetUserId == target.Id && x.Action == "Grant:Tutor") == 1, "Grant audit was not written.");
+}
+static Task FaqUnknownReturnsEmpty()
+{
+    var result = new FaqController().Index("no-such-local-answer-834752") as ViewResult;
+    Require(result?.Model is IReadOnlyList<FaqEntry> entries && entries.Count == 0, "Unknown query returned an answer.");
+    return Task.CompletedTask;
+}
+static BookingsController Bookings(ApplicationDbContext db, string id, string role)
+{
+    var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, role)], "test")) };
+    return new BookingsController(db)
+    {
+        ControllerContext = new ControllerContext { HttpContext = context },
+        TempData = new TempDataDictionary(context, new MemoryTempDataProvider())
+    };
+}
+static async Task BookingOwnerAndState()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor", IsDiscoverable = true });
+        db.Users.Add(new ApplicationUser { Id = "student-c", UserName = "c@example.invalid" });
+        await db.SaveChangesAsync();
+        var record = new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 7200, DurationMinutes = 60 };
+        db.BookingRequests.Add(record); await db.SaveChangesAsync();
+        await Bookings(db, "student-c", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted);
+        Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Pending, "Another tutor changed the request.");
+        Require(await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Cancelled) is BadRequestResult, "Invalid decision was accepted.");
+        await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted);
+        Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Accepted, "Tutor acceptance did not persist.");
+        Require(await db.UserNotifications.CountAsync(x => x.RecipientUserId == "student-a" && x.Target == NotificationTarget.StudentBookings) == 1, "Student booking notice missing.");
+        Require(await Bookings(db, "student-c", AppRoles.Student).Cancel(record.Id) is NotFoundResult, "Another student cancelled the request.");
+    }
+}
+static async Task BookingRejectsOverlap()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor", IsDiscoverable = true });
+        db.Users.Add(new ApplicationUser { Id = "student-c", UserName = "c@example.invalid" });
+        await db.SaveChangesAsync();
+        var start = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 7200;
+        db.BookingRequests.Add(new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = start, DurationMinutes = 60, Status = BookingStatus.Accepted });
+        var pending = new BookingRequest { StudentUserId = "student-c", TutorUserId = "student-b", StartUnixSeconds = start + 1800, DurationMinutes = 60 };
+        db.BookingRequests.Add(pending); await db.SaveChangesAsync();
+        await Bookings(db, "student-b", AppRoles.Tutor).Respond(pending.Id, BookingStatus.Accepted);
+        Require((await db.BookingRequests.AsNoTracking().SingleAsync(x => x.Id == pending.Id)).Status == BookingStatus.Pending, "Overlapping request was accepted.");
+    }
+}
+static async Task BookingRescheduleResetsStatus()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor", IsDiscoverable = true }); await db.SaveChangesAsync();
+        var booking = new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 7200, DurationMinutes = 60, Status = BookingStatus.Accepted };
+        db.BookingRequests.Add(booking); await db.SaveChangesAsync();
+        var future = DateTime.UtcNow.AddDays(3).ToString("yyyy-MM-dd'T'HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+        var result = await Bookings(db, "student-a", AppRoles.Student).Reschedule(new RescheduleInput { Id = booking.Id, StartUtc = future, DurationMinutes = 45 });
+        Require(result is RedirectToActionResult, "Reschedule did not redirect.");
+        var updated = await db.BookingRequests.AsNoTracking().SingleAsync();
+        Require(updated.Status == BookingStatus.Pending && updated.DurationMinutes == 45, "Reschedule did not return request to pending.");
+    }
+}
+static TutorsController Tutors(ApplicationDbContext db, string id)
+{
+    var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, AppRoles.Tutor)], "test")) };
+    return new TutorsController(db)
+    {
+        ControllerContext = new ControllerContext { HttpContext = context },
+        TempData = new TempDataDictionary(context, new MemoryTempDataProvider())
+    };
+}
+static async Task TutorProfileVisibility()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var controller = Tutors(db, "student-b");
+        var result = await controller.Profile(new TutorProfileInput { DisplayName = "  Fictional tutor  ", IsDiscoverable = false });
+        Require(result is RedirectToActionResult, "Tutor profile did not save.");
+        var item = await db.TutorProfiles.AsNoTracking().SingleAsync();
+        Require(item.UserId == "student-b" && item.DisplayName == "Fictional tutor" && !item.IsDiscoverable, "Tutor owner or privacy setting is wrong.");
+        var directory = await Tutors(db, "student-a").Index(null) as ViewResult;
+        Require(directory?.Model is TutorDirectoryPage page && page.Profiles.Count == 0, "A hidden tutor appeared in directory.");
+    }
+}
+static async Task AlumniProfileIsOwnerScoped()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var result = await Alumni(db, "student-b", AppRoles.Alumni).Profile(new AlumniProfileInput { DisplayName = "  Fictional alumni  " });
+        Require(result is RedirectToActionResult, "Alumni profile did not save.");
+        var item = await db.AlumniProfiles.AsNoTracking().SingleAsync();
+        Require(item.UserId == "student-b" && item.DisplayName == "Fictional alumni" && !item.IsDiscoverable, "Alumni owner or default privacy is wrong.");
+    }
+}
+static async Task ComparisonIsOwnerScoped()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var university = await db.Universities.SingleAsync();
+        db.UniversityShortlistEntries.Add(new UniversityShortlistEntry { UserId = "student-b", UniversityId = university.Id });
+        await db.SaveChangesAsync();
+        var result = await Controller(db, "student-a").Compare() as ViewResult;
+        Require(result?.Model is IReadOnlyList<University> items && items.Count == 0, "Another student's shortlist appeared in comparison.");
+        db.UniversityShortlistEntries.Add(new UniversityShortlistEntry { UserId = "student-a", UniversityId = university.Id });
+        await db.SaveChangesAsync();
+        result = await Controller(db, "student-a").Compare() as ViewResult;
+        Require(result?.Model is IReadOnlyList<University> mine && mine.Count == 1, "Own shortlist did not appear in comparison.");
+    }
+}
+static ExperiencesController Experiences(ApplicationDbContext db, string id)
+{
+    var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, AppRoles.Alumni)], "test")) };
+    return new ExperiencesController(db) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+}
+static async Task ExperiencesRespectPrivacy()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var profile = new AlumniProfile { UserId = "student-b", DisplayName = "Fictional alumni", IsDiscoverable = false };
+        db.AlumniProfiles.Add(profile); await db.SaveChangesAsync();
+        Require(await Experiences(db, "student-b").Create(new ExperienceInput { Title = "Fictional story", Body = "Synthetic text." }) is RedirectToActionResult, "Experience was not saved.");
+        var post = await db.AlumniExperiences.SingleAsync();
+        var hidden = await Experiences(db, "student-a").Index() as ViewResult;
+        Require(hidden?.Model is IReadOnlyList<AlumniExperience> invisible && invisible.Count == 0, "A private author's post was visible.");
+        Require(await Experiences(db, "student-a").Edit(new ExperienceInput { Id = post.Id, Title = "Other", Body = "Changed" }) is NotFoundResult, "Another user's post was editable.");
+        profile.IsDiscoverable = true; await db.SaveChangesAsync();
+        var shown = await Experiences(db, "student-a").Index() as ViewResult;
+        Require(shown?.Model is IReadOnlyList<AlumniExperience> visible && visible.Count == 1, "A discoverable author's post was not shown.");
+    }
+}
+static async Task AlumniVerificationIsAudited()
+{
+    await using var connection = new SqliteConnection("Data Source=:memory:;Foreign Keys=True"); await connection.OpenAsync();
+    var services = new ServiceCollection(); services.AddLogging(); services.AddDataProtection();
+    services.AddDbContext<ApplicationDbContext>(options => options.UseSqlite(connection));
+    services.AddIdentity<ApplicationUser, IdentityRole>().AddEntityFrameworkStores<ApplicationDbContext>().AddDefaultTokenProviders();
+    await using var provider = services.BuildServiceProvider(); using var scope = provider.CreateScope();
+    var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+    var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+    var roles = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
+    await db.Database.EnsureCreatedAsync();
+    Require((await roles.CreateAsync(new IdentityRole(AppRoles.Alumni))).Succeeded, "Alumni role setup failed.");
+    var target = new ApplicationUser { UserName = "synthetic-alumni@example.invalid", Email = "synthetic-alumni@example.invalid" };
+    Require((await users.CreateAsync(target, "SyntheticPassword1!")).Succeeded, "Synthetic account creation failed.");
+    Require((await users.ConfirmEmailAsync(target, await users.GenerateEmailConfirmationTokenAsync(target))).Succeeded, "Synthetic confirmation failed.");
+    Require((await users.AddToRoleAsync(target, AppRoles.Alumni)).Succeeded, "Alumni role assignment failed.");
+    db.AlumniProfiles.Add(new AlumniProfile { UserId = target.Id, DisplayName = "Fictional alumni" }); await db.SaveChangesAsync();
+    var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "other-admin"), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test")) };
+    var controller = new AdminController(db, users, roles) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+    Require(await controller.SetAlumniVerification(target.Id, true) is RedirectToActionResult, "Administrator verification did not redirect.");
+    Require((await db.AlumniProfiles.AsNoTracking().SingleAsync()).IsVerifiedByAdmin, "Verification was not stored.");
+    Require(await db.AdminAuditEntries.CountAsync(x => x.TargetUserId == target.Id && x.Action == "AlumniVerified") == 1, "Verification audit was not recorded.");
+    Require(await db.UserNotifications.CountAsync(x => x.RecipientUserId == target.Id && x.Target == NotificationTarget.AlumniProfile) == 1, "Verification notice was not recorded.");
+    context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, target.Id), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test"));
+    Require(await controller.SetAlumniVerification(target.Id, true) is ForbidResult, "Self-verification was allowed.");
+}
+static DocumentsController Documents(ApplicationDbContext db, string id)
+{
+    var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+    return new DocumentsController(db) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+}
+static async Task DocumentMetadataOwnership()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var owner = Documents(db, "student-a");
+        Require(await owner.Create(new DocumentInput { Label = "Synthetic document", Kind = "Sample", Status = DocumentRecordStatus.ToPrepare }) is RedirectToActionResult, "Metadata creation failed.");
+        var record = await db.DocumentRecords.AsNoTracking().SingleAsync();
+        Require(record.UserId == "student-a", "Owner was not derived from the session.");
+        var otherView = await Documents(db, "student-b").Index() as ViewResult;
+        Require(otherView?.Model is DocumentPage page && page.Records.Count == 0, "Another student's metadata was visible.");
+        var update = new DocumentInput { Id = record.Id, ExpectedRevision = 1, Label = "Updated label", Kind = "Sample", Status = DocumentRecordStatus.Ready };
+        Require(await Documents(db, "student-b").Update(update) is NotFoundResult, "Another student's metadata was editable.");
+        await owner.Update(update);
+        await owner.Update(new DocumentInput { Id = record.Id, ExpectedRevision = 1, Label = "Stale label", Kind = "Sample", Status = DocumentRecordStatus.Submitted });
+        var current = await db.DocumentRecords.AsNoTracking().SingleAsync();
+        Require(current.Label == "Updated label" && current.Revision == 2 && current.Status == DocumentRecordStatus.Ready, "Stale edit overwrote the current record.");
+    }
+}
+static NotificationsController Notifications(ApplicationDbContext db, string id)
+{
+    var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id)], "test")) };
+    return new NotificationsController(db) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+}
+static async Task NotificationsArePrivate()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var notice = new UserNotification { RecipientUserId = "student-b", Message = "Synthetic notice", Target = NotificationTarget.StudentConnections };
+        db.UserNotifications.Add(notice); await db.SaveChangesAsync();
+        var otherView = await Notifications(db, "student-a").Index() as ViewResult;
+        Require(otherView?.Model is IReadOnlyList<UserNotification> list && list.Count == 0, "Another user's notices were visible.");
+        Require(await Notifications(db, "student-a").MarkRead(notice.Id) is NotFoundResult, "Another user marked the notice read.");
+        Require(await Notifications(db, "student-b").MarkRead(notice.Id) is RedirectToActionResult, "Owner could not mark notice read.");
+        Require((await db.UserNotifications.AsNoTracking().SingleAsync()).IsRead, "Read status was not stored.");
+    }
+}
+static MessagesController Messages(ApplicationDbContext db, string id, string role)
+{
+    var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, role)], "test")) };
+    return new MessagesController(db) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+}
+static async Task ConversationPrivacy()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.Users.Add(new ApplicationUser { Id = "student-c", UserName = "c@example.invalid" });
+        db.AlumniProfiles.Add(new AlumniProfile { UserId = "student-b", DisplayName = "Fictional alumni", IsDiscoverable = true });
+        await db.SaveChangesAsync();
+        var link = new ConnectRequest { StudentUserId = "student-a", AlumniUserId = "student-b", Status = ConnectStatus.Accepted };
+        db.ConnectRequests.Add(link); await db.SaveChangesAsync();
+        Require(await Messages(db, "student-c", AppRoles.Student).Thread(link.Id) is NotFoundResult, "An outsider could read a conversation.");
+        Require(await Messages(db, "student-c", AppRoles.Student).Send(new MessageInput { ConnectionId = link.Id, Body = "Synthetic message" }) is NotFoundResult, "An outsider could send a message.");
+        Require(await Messages(db, "student-a", AppRoles.Student).Send(new MessageInput { ConnectionId = link.Id, Body = "Synthetic message" }) is RedirectToActionResult, "A participant could not send.");
+        var inbox = await Messages(db, "student-b", AppRoles.Alumni).Thread(link.Id) as ViewResult;
+        Require(inbox?.Model is ConversationPage page && page.Messages.Count == 1, "The other participant could not read the message.");
+        Require(await Alumni(db, "student-b", AppRoles.Alumni).Disconnect(link.Id) is RedirectToActionResult, "Participant could not disconnect.");
+        Require(await Messages(db, "student-a", AppRoles.Student).Thread(link.Id) is NotFoundResult, "Disconnected messages remained accessible.");
+        Require(await db.ConnectionMessages.CountAsync() == 1, "Disconnect unexpectedly deleted retained messages.");
+    }
+}
+static Task SecurityAttributesDeclared()
+{
+    var type = typeof(StudentController);
+    Require(type.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Controller has no Student role requirement.");
+    foreach (var name in new[] { "AddToShortlist", "RemoveFromShortlist" })
+        Require(Attribute.IsDefined(type.GetMethod(name)!, typeof(ValidateAntiForgeryTokenAttribute)), $"{name} has no antiforgery attribute.");
+    Require(Attribute.IsDefined(type.GetMethod("Profile", [typeof(StudentProfileInput)])!, typeof(ValidateAntiForgeryTokenAttribute)), "Profile POST has no antiforgery attribute.");
+    var planning = typeof(PlanningController);
+    Require(planning.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Planning controller has no Student role requirement.");
+    foreach (var name in new[] { "Create", "SetStatus" })
+        Require(Attribute.IsDefined(planning.GetMethod(name)!, typeof(ValidateAntiForgeryTokenAttribute)), $"Planning {name} has no antiforgery attribute.");
+    var applications = typeof(ApplicationsController);
+    Require(applications.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Applications controller has no Student role requirement.");
+    foreach (var name in new[] { "Create", "SetStatus" })
+        Require(Attribute.IsDefined(applications.GetMethod(name)!, typeof(ValidateAntiForgeryTokenAttribute)), $"Applications {name} has no antiforgery attribute.");
+    var experiences = typeof(ExperiencesController);
+    foreach (var name in new[] { "Create", "Edit" })
+    {
+        var method = experiences.GetMethod(name, [typeof(ExperienceInput)])!;
+        Require(method.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Alumni), $"Experience {name} has no Alumni role requirement.");
+        Require(Attribute.IsDefined(method, typeof(ValidateAntiForgeryTokenAttribute)), $"Experience {name} has no antiforgery attribute.");
+    }
+    var documents = typeof(DocumentsController);
+    Require(documents.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Documents controller has no Student role requirement.");
+    foreach (var name in new[] { "Create", "Update" })
+        Require(Attribute.IsDefined(documents.GetMethod(name)!, typeof(ValidateAntiForgeryTokenAttribute)), $"Document {name} has no antiforgery attribute.");
+    var notifications = typeof(NotificationsController);
+    Require(Attribute.IsDefined(notifications, typeof(AuthorizeAttribute)), "Notifications have no authorization requirement.");
+    Require(Attribute.IsDefined(notifications.GetMethod("MarkRead")!, typeof(ValidateAntiForgeryTokenAttribute)), "Notification read action has no antiforgery attribute.");
+    var alumni = typeof(AlumniController);
+    var messages = typeof(MessagesController);
+    Require(messages.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student + "," + AppRoles.Alumni), "Messages have no participant-role requirement.");
+    Require(Attribute.IsDefined(messages.GetMethod("Send")!, typeof(ValidateAntiForgeryTokenAttribute)), "Message send has no antiforgery attribute.");
+    Require(Attribute.IsDefined(alumni.GetMethod("Disconnect")!, typeof(ValidateAntiForgeryTokenAttribute)), "Disconnect has no antiforgery attribute.");
+    var admin = typeof(AdminController);
+    Require(admin.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Admin), "Admin controller is not Admin-only.");
+    Require(Attribute.IsDefined(admin.GetMethod("GrantRole")!, typeof(ValidateAntiForgeryTokenAttribute)), "Role grant has no antiforgery attribute.");
+    Require(Attribute.IsDefined(admin.GetMethod("SetAlumniVerification")!, typeof(ValidateAntiForgeryTokenAttribute)), "Alumni verification has no antiforgery attribute.");
+    foreach (var name in new[] { "RequestConnection", "Cancel" })
+        Require(alumni.GetMethod(name)!.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), $"{name} has no Student role requirement.");
+    foreach (var name in new[] { "Inbox", "Respond" })
+        Require(alumni.GetMethod(name)!.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Alumni), $"{name} has no Alumni role requirement.");
+    foreach (var name in new[] { "RequestConnection", "Cancel", "Respond" })
+        Require(Attribute.IsDefined(alumni.GetMethod(name)!, typeof(ValidateAntiForgeryTokenAttribute)), $"{name} has no antiforgery attribute.");
+    var tutors = typeof(TutorsController);
+    var tutorProfile = tutors.GetMethod("Profile", [typeof(TutorProfileInput)])!;
+    Require(tutorProfile.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Tutor), "Tutor profile POST has no Tutor role requirement.");
+    Require(Attribute.IsDefined(tutorProfile, typeof(ValidateAntiForgeryTokenAttribute)), "Tutor profile POST has no antiforgery attribute.");
+    var alumniProfile = alumni.GetMethod("Profile", [typeof(AlumniProfileInput)])!;
+    Require(alumniProfile.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Alumni), "Alumni profile POST has no Alumni role requirement.");
+    Require(Attribute.IsDefined(alumniProfile, typeof(ValidateAntiForgeryTokenAttribute)), "Alumni profile POST has no antiforgery attribute.");
+    var bookings = typeof(BookingsController);
+    foreach (var name in new[] { "Respond", "Complete" })
+        Require(bookings.GetMethod(name)!.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Tutor), $"Booking {name} has no Tutor role requirement.");
+    foreach (var name in new[] { "Respond", "Complete", "Reschedule", "Cancel" })
+        Require(Attribute.IsDefined(bookings.GetMethod(name)!, typeof(ValidateAntiForgeryTokenAttribute)), $"Booking {name} has no antiforgery attribute.");
+    return Task.CompletedTask;
+}
+
+sealed class MemoryTempDataProvider : ITempDataProvider
+{
+    public IDictionary<string, object> LoadTempData(HttpContext context) => new Dictionary<string, object>();
+    public void SaveTempData(HttpContext context, IDictionary<string, object> values) { }
+}

@@ -1,1 +1,55 @@
-# testing-studyabroad
+# StudyAbroadSystem
+
+An **early, unverified prototype** built with ASP.NET Core 8 MVC and SQLite. The catalogue contains fictional sample institutions, programmes, scholarships and mentors. It is not advice and must not be used as a source of real-world information. It is not production-ready. .NET 8 reached end of support on 10 November 2026; use a supported runtime before production.
+
+## Prerequisites
+
+- .NET 8 SDK, including the ASP.NET Core runtime.
+- NuGet access to restore the EF Core SQLite and ASP.NET Core Identity EF Core packages.
+- A new local SQLite database path. Never run initialisation on a database containing data.
+
+From a terminal in the repository root:
+
+```powershell
+dotnet restore .\StudyAbroadSystem\StudyAbroadSystem.csproj
+dotnet build .\StudyAbroadSystem\StudyAbroadSystem.csproj
+cd StudyAbroadSystem
+dotnet run -- --init-demo
+dotnet run
+```
+
+Follow the local URL printed by the application. `--init-demo` atomically refuses an existing database file and uses EF Core `EnsureCreated` to create a **new** local demo database with eight countries, 24 entirely fictional universities, 48 fictional programmes, 24 fictional scholarships and eight fictional mentors. It creates four role records but no demo user accounts. This is not a migrations-based deployment strategy. Back up existing data and obtain approval before any future migration. If initialisation fails, it may leave a partially created file; inspect it before doing anything further. SQLite files are ignored by Git.
+
+## Email configuration
+
+Registration is disabled until Gmail SMTP configuration and a canonical HTTPS origin are present. Supply `Smtp__Username`, `Smtp__Password`, `Smtp__From`, and `App__PublicOrigin` (for example, the actual trusted HTTPS origin of your isolated local environment) as environment variables or .NET user-secrets; never commit credentials. Gmail may require an app password. Public origin must be an HTTPS origin without a path or query. Do not supply secrets in chat. The code includes confirmation, resend and password recovery, but has **not** been built or tested with Gmail or HTTP. SMTP failure can leave an unconfirmed account; the resend action is intended to recover it. Do not use real accounts or sensitive data with this prototype.
+
+## What works in the code
+
+The project contains sample catalogue browsing, country filtering, institution details, mentor listing, an initial Identity registration/confirmation/sign-in/sign-out flow, preliminary authenticated profiles, shortlist and comparison, document metadata, a personal planning board, in-app notifications, and an application tracker for self-reported records. These features have **not been built or executed in the current environment**. The source now specifies a Student role for student actions and assigns that role server-side to new registrations. This has not been verified through the HTTP pipeline. Source for opt-in tutor and alumni profiles, admin-controlled alumni verification, alumni experiences, connection requests and participant-scoped messages, session requests, and limited Admin role grants has been added but is unbuilt and untested. Student, Tutor, Alumni and Admin role enforcement has not been verified over HTTP. The UI labels sample data. Search is limited to 100 results.
+
+The profile, shortlist, application-tracker, document metadata, planning, tutor, booking, alumni, experience, connection, message, notification and audit tables and account recovery fields exist only in the current EF model. **An existing database created before those models were added will not be upgraded by `EnsureCreated`.** Do not reset or overwrite it. A reviewed migration/baseline plan, backup, and separate approval are required before changing existing data.
+
+## Important gaps
+
+A small dependency-free executable test harness is provided, but has not been run. No migrations are provided. Demo accounts, comprehensive operational security auditing, external application submission or verification, email/push notifications, tutor messaging, meeting links and payments are not implemented. Accepted student–alumni connections have source for participant-scoped in-app messages; messages are retained when disconnected, and deletion/export is not available. The source includes a searchable local FAQ page and site-wide search panel, a theme switch, in-app notices, limited Admin role grants, opt-in alumni connections and tutor session requests; all are unbuilt and untested. The application tracker stores the student’s own status reports and never contacts institutions. The new verification and recovery code includes per-account cooldowns and attempt limits, but these have not been verified or security-reviewed end to end. The planning board stores user-entered reminders only; it does not verify eligibility, review documents or SOPs, upload files, submit applications, or establish admissions outcomes. Security controls and the SMTP flow require review and end-to-end testing; no production-readiness claim is made. Before any public deployment, use a supported .NET version, establish durable data protection keys, configure host restrictions and HTTPS, perform a security review, and implement/test the missing workflows.
+
+See [PROGRESS.md](PROGRESS.md) for the phase status and limitations.
+
+
+## Local automated checks
+
+A small console test harness is intended to exercise selected controller ownership and planning logic, demo seed data and SQLite constraints using an isolated in-memory SQLite database with synthetic users. It does not exercise the HTTP authentication or antiforgery pipeline, Gmail, payments, accessibility or full user journeys. Run from the repository root:
+
+```powershell
+dotnet run --project .\StudyAbroadSystem.Tests\StudyAbroadSystem.Tests.csproj
+```
+
+The harness needs the .NET 8 SDK and package restore and has not been run in the authoring environment. An optional, separate Node.js check for the theme logic can be run with `node .\StudyAbroadSystem.Tests\theme.test.js`; it does not test browser rendering or accessibility. It is not evidence that the application compiles or that any security control works end to end.
+
+
+## Non-production roles and sessions
+
+The new-database demo initializer creates roles but no accounts. A new registrant receives only Student access and must confirm their email. For an **isolated development database only**, an owner can explicitly bootstrap the first Admin after confirming a synthetic account: set `ASPNETCORE_ENVIRONMENT` to `Development`, set `Bootstrap__AllowNonProduction` to `true` and `Bootstrap__AdminEmail` to that confirmed account, then run `dotnet run -- --bootstrap-demo-admin` from the application project directory. The command is disabled outside Development, does not verify an account, refuses if any Admin exists, and writes an audit entry. It is untested. Never point it at your older project or a real-user database. No bootstrap value is stored in the repository.
+
+An Admin may grant Tutor or Alumni to confirmed accounts; self-service registration cannot choose roles. There is no role removal, further Admin provisioning, or admin deactivation workflow. Tutors and alumni must opt into directory visibility. Student session requests use UTC and a user-entered duration; tutors can accept or decline, and the acceptance source attempts to reject overlap with accepted sessions. A student reschedule releases a previously accepted slot and returns it to pending. No session emails, meeting links, tutor direct messages, real-time availability calendar, payment or push notifications are provided; in-app notices are source-only and unverified. A tutor's optional BDT rate is entered by the tutor, not a seed price. Payment is not implemented; do not collect money through the application. All rules, authorization, concurrency, data privacy and UI remain unverified.

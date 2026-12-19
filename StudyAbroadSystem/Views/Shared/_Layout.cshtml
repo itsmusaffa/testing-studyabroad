@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@ViewData["Title"] · StudyAbroad</title>
+    <script src="~/js/theme.js" asp-append-version="true"></script>
+    <link rel="stylesheet" href="~/css/site.css" asp-append-version="true" />
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="header"><div class="shell nav">
+    <a class="brand" asp-controller="Home" asp-action="Index"><span class="brand-mark">S</span><span>Study<span class="gold">Abroad</span><small>YOUR NEXT CHAPTER</small></span></a>
+    <nav aria-label="Main navigation"><a asp-controller="Catalog" asp-action="Index">Universities</a><a asp-controller="Catalog" asp-action="Mentors">Mentors</a><a asp-controller="Home" asp-action="Index" asp-fragment="system-map">About</a><a asp-controller="Faq" asp-action="Index">FAQ</a></nav>
+    <div class="nav-actions">
+    <button type="button" class="link-button" id="theme-toggle" hidden aria-pressed="false" aria-label="Use dark theme">Theme</button>
+    @if (User.Identity?.IsAuthenticated == true)
+    {
+        if (User.IsInRole(AppRoles.Student))
+        {
+            <a class="sign-in" asp-controller="Student" asp-action="Profile">Profile</a>
+            <a class="sign-in" asp-controller="Student" asp-action="Shortlist">Shortlist</a>
+            <a class="sign-in" asp-controller="Planning" asp-action="Index">Planning</a>
+            <a class="sign-in" asp-controller="Documents" asp-action="Index">Documents</a>
+            <a class="sign-in" asp-controller="Applications" asp-action="Index">Applications</a>
+            <a class="sign-in" asp-controller="Bookings" asp-action="MyRequests">Sessions</a>
+        }
+        <a class="sign-in" asp-controller="Notifications" asp-action="Index">Notifications</a>
+        <a class="sign-in" asp-controller="Alumni" asp-action="Index">Alumni</a>
+        <a class="sign-in" asp-controller="Tutors" asp-action="Index">Tutors</a>
+        if (User.IsInRole(AppRoles.Alumni))
+        {
+            <a class="sign-in" asp-controller="Alumni" asp-action="Profile">Alumni profile</a>
+        }
+        if (User.IsInRole(AppRoles.Tutor))
+        {
+            <a class="sign-in" asp-controller="Tutors" asp-action="Profile">Tutor profile</a>
+            <a class="sign-in" asp-controller="Bookings" asp-action="Inbox">Tutor inbox</a>
+        }
+        if (User.IsInRole(AppRoles.Admin))
+        {
+            <a class="sign-in" asp-controller="Admin" asp-action="Index">Admin</a>
+        }
+        <form asp-controller="Account" asp-action="Logout" method="post"><button class="link-button" type="submit">Sign out</button></form>
+    }
+    else
+    {
+        <a class="sign-in" asp-controller="Account" asp-action="Login">Sign in</a><a class="button small" asp-controller="Account" asp-action="Register">Get started <span aria-hidden="true">↗</span></a>
+    }
+    </div>
+</div></header>
+<div class="demo-banner"><strong>DEMO DATA</strong> University, programme, scholarship and mentor entries are fictional samples, not advice.</div>
+<main id="main">@RenderBody()</main>
+<aside class="faq-assistant" aria-label="FAQ help"><details><summary>FAQ help</summary><div class="faq-panel"><p>Search the local help guide. It cannot perform actions or answer from external sources.</p><form asp-controller="Faq" asp-action="Index" method="get"><label for="faq-global-query">Search help</label><input id="faq-global-query" name="q" maxlength="100" /><button class="button small" type="submit">Search FAQ</button></form><a asp-controller="Faq" asp-action="Index">Browse all questions</a></div></details></aside>
+<footer><div class="shell footer-inner"><div><strong>Study<span class="gold">Abroad</span></strong><p>Thoughtful steps towards your next chapter.</p></div><p>Sample catalogue · Verify all information independently.</p></div></footer>
+</body></html>

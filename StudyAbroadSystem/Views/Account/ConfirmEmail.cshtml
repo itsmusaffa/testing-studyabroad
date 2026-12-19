@@ -1,0 +1,3 @@
+@model TokenLinkModel
+@{ ViewData["Title"] = "Confirm email"; }
+<section class="auth-section"><div class="auth-card"><h1>Confirm your <em>email.</em></h1><p>Confirm that you want to verify this account. Links expire and can only be used once.</p><form asp-action="ConfirmEmail" method="post"><input asp-for="UserId" type="hidden" /><input asp-for="Token" type="hidden" /><input asp-for="Version" type="hidden" /><button class="button full" type="submit">Confirm email ↗</button></form></div></section>

@@ -1,0 +1,25 @@
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using StudyAbroadSystem.Data;
+namespace StudyAbroadSystem.Controllers;
+public class CatalogController(ApplicationDbContext db) : Controller
+{
+    public async Task<IActionResult> Index(string? q, int? countryId)
+    {
+        q = q?.Trim();
+        if (q?.Length > 100) q = q[..100];
+        var query = db.Universities.AsNoTracking().Include(x => x.Country).AsQueryable();
+        if (!string.IsNullOrEmpty(q)) query = query.Where(x => x.Name.Contains(q) || x.Country.Name.Contains(q));
+        if (countryId.HasValue) query = query.Where(x => x.CountryId == countryId);
+        ViewBag.Countries = await db.Countries.AsNoTracking().OrderBy(x => x.Name).ToListAsync();
+        ViewBag.Query = q;
+        ViewBag.CountryId = countryId;
+        return View(await query.OrderBy(x => x.Name).Take(100).ToListAsync());
+    }
+    public async Task<IActionResult> Details(int id)
+    {
+        var item = await db.Universities.AsNoTracking().Include(x => x.Country).Include(x => x.Programmes).Include(x => x.Scholarships).FirstOrDefaultAsync(x => x.Id == id);
+        return item is null ? NotFound() : View(item);
+    }
+    public async Task<IActionResult> Mentors() => View(await db.Mentors.AsNoTracking().OrderBy(x => x.Name).ToListAsync());
+}

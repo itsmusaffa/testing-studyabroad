@@ -1,0 +1,3 @@
+@model EmailRequestModel
+@{ ViewData["Title"] = "Resend confirmation"; }
+<section class="auth-section"><div class="auth-card"><h1>Request a <em>new link.</em></h1><p>If the address is eligible, a confirmation link may be sent. Requests are subject to a cooldown.</p><form asp-action="ResendConfirmation" method="post"><div asp-validation-summary="All" class="validation" role="alert"></div><label asp-for="Email"></label><input asp-for="Email" autocomplete="email" /><button class="button full" type="submit">Request link ↗</button></form><a asp-action="Login">Return to sign in</a></div></section>
