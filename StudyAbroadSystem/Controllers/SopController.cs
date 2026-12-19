@@ -15,12 +15,19 @@ public class SopController(ApplicationDbContext db) : Controller
 {
     private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
 
-    [HttpGet] public async Task<IActionResult> Index()
+    [HttpGet] public async Task<IActionResult> Index(int? beforeId = null)
     {
         var userId = CurrentUserId;
         if (userId is null) return Forbid();
-        return View(await db.SopDrafts.AsNoTracking().Where(x => x.UserId == userId)
-            .OrderByDescending(x => x.Id).Take(100).ToListAsync());
+        if (!ModelState.IsValid || (beforeId.HasValue && beforeId.Value < 1)) return BadRequest();
+        var query = db.SopDrafts.AsNoTracking().Where(x => x.UserId == userId);
+        if (beforeId.HasValue) query = query.Where(x => x.Id < beforeId.Value);
+        // The list needs only metadata; draft body is retrieved by owner-scoped edit/download.
+        var drafts = await query.OrderByDescending(x => x.Id).Take(101)
+            .Select(x => new SopDraftSummary { Id = x.Id, Title = x.Title, Revision = x.Revision }).ToListAsync();
+        var hasMore = drafts.Count > 100;
+        if (hasMore) drafts.RemoveAt(100);
+        return View(new SopDraftPage { Drafts = drafts, BeforeId = beforeId, NextBeforeId = hasMore ? drafts[^1].Id : null });
     }
     [HttpGet] public IActionResult Create() => View("Form", new SopDraftInput());
 

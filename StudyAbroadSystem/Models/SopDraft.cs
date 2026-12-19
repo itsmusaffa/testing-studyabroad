@@ -2,7 +2,7 @@ using System.ComponentModel.DataAnnotations;
 
 namespace StudyAbroadSystem.Models;
 
-// Fictional, student-authored draft only: never submitted or reviewed by this application.
+// Fictional student-authored draft only; explicit tutor feedback is available, but no external submission.
 public class SopDraft
 {
     public int Id { get; set; }

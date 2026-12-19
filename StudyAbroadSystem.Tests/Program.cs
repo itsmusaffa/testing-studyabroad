@@ -84,6 +84,7 @@ await Run("fictional quiz checks complete valid answers without saving results",
 await Run("starter checklist is limited to the authenticated owner and allowed categories", PlanningStarterChecklist);
 await Run("booking request actions preserve their route and request view", BookingRequestActionNames);
 await Run("fictional SOP drafts are owner scoped and reject stale edits", SopDraftOwnershipAndConcurrency);
+await Run("SOP draft pages omit bodies and expose older owner records", SopDraftPagination);
 await Run("fictional SOP export and deletion require ownership and current revision", SopExportAndDeletion);
 await Run("practice edit and delete enforce ownership and revisions", PracticeEditAndDelete);
 await Run("admin audit history is paginated and restricted", AdminAuditPagination);
@@ -1715,6 +1716,35 @@ static async Task BookingRequestActionNames()
     }
 }
 
+static async Task SopDraftPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor" });
+        for (var i = 0; i < 105; i++) db.SopDrafts.Add(new SopDraft { UserId = "student-a", Title = $"Fictional draft {i}", Body = "Fictional text" });
+        db.SopDrafts.Add(new SopDraft { UserId = "student-b", Title = "Other student's draft", Body = "Other fictional text" });
+        await db.SaveChangesAsync();
+        static SopController AsUser(ApplicationDbContext database, string id)
+        {
+            var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+            return new SopController(database) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+        }
+        var owner = AsUser(db, "student-a");
+        var first = (await owner.Index() as ViewResult)?.Model as SopDraftPage;
+        Require(first is not null && first.Drafts.Count == 100 && first.NextBeforeId.HasValue && first.Drafts.All(x => x.Title != "Other student's draft"), "SOP page leaked or omitted drafts.");
+        var cursor = first!.NextBeforeId!.Value;
+        db.SopDrafts.Add(new SopDraft { UserId = "student-a", Title = "New fictional draft", Body = "New fictional text" }); await db.SaveChangesAsync();
+        var older = (await owner.Index(cursor) as ViewResult)?.Model as SopDraftPage;
+        Require(older is not null && older.Drafts.Count == 5 && !older.NextBeforeId.HasValue && older.Drafts.All(x => x.Id < cursor), "Older SOP page shifted or was inaccessible.");
+        Require(typeof(SopDraftSummary).GetProperty("Body") is null, "SOP list model exposed draft bodies.");
+        var old = older!.Drafts[0];
+        db.SopReviewRequests.Add(new SopReviewRequest { SopDraftId = old.Id, TutorUserId = "student-b", Status = SopReviewStatus.Accepted }); await db.SaveChangesAsync();
+        Require(await AsUser(db, "student-b").Delete(old.Id, old.Revision, true) is NotFoundResult, "Another user deleted an older draft.");
+        Require(await owner.Delete(old.Id, old.Revision, true) is RedirectToActionResult && !await db.SopReviewRequests.AsNoTracking().AnyAsync(x => x.SopDraftId == old.Id), "Owner could not delete an older draft and its review history.");
+        Require(await owner.Index(0) is BadRequestResult, "Invalid SOP cursor was accepted.");
+    }
+}
 static async Task SopDraftOwnershipAndConcurrency()
 {
     var (connection, db) = await Setup();
