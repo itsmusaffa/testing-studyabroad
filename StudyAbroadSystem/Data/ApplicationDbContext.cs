@@ -12,6 +12,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<StudentProfile> StudentProfiles => Set<StudentProfile>();
     public DbSet<UniversityShortlistEntry> UniversityShortlistEntries => Set<UniversityShortlistEntry>();
     public DbSet<PlanningEntry> PlanningEntries => Set<PlanningEntry>();
+    public DbSet<PracticeAttempt> PracticeAttempts => Set<PracticeAttempt>();
     public DbSet<ApplicationRecord> ApplicationRecords => Set<ApplicationRecord>();
     public DbSet<DocumentRecord> DocumentRecords => Set<DocumentRecord>();
     public DbSet<AlumniProfile> AlumniProfiles => Set<AlumniProfile>();
@@ -36,6 +37,16 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             entity.HasIndex(x => new { x.UserId, x.UniversityId }).IsUnique();
             entity.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.University).WithMany().HasForeignKey(x => x.UniversityId).OnDelete(DeleteBehavior.Restrict);
+        });
+        builder.Entity<PracticeAttempt>(entity =>
+        {
+            entity.HasIndex(x => x.UserId);
+            entity.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_PracticeAttempt_Label", "length(trim([Label])) BETWEEN 1 AND 100");
+                t.HasCheckConstraint("CK_PracticeAttempt_Percentage", "[Percentage] BETWEEN 0 AND 100");
+            });
         });
         builder.Entity<PlanningEntry>(entity =>
         {

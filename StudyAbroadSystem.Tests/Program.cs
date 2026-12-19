@@ -52,6 +52,7 @@ await Run("planning category filters preserve owner isolation", PlanningCategory
 await Run("programme discovery combines search, destination and level filters", ProgrammeDiscoveryFilters);
 await Run("planning edit enforces ownership and validates input", PlanningEditOwnership);
 await Run("percentage comparison validates user-supplied values", PercentageComparisonValidation);
+await Run("practice records are owner scoped and validated", PracticeRecordsAreOwnerScoped);
 Console.WriteLine($"{total - failures.Count}/{total} checks passed.");
 if (failures.Count > 0) { foreach (var failure in failures) Console.Error.WriteLine(failure); return 1; }
 return 0;
@@ -795,6 +796,27 @@ static Task PercentageComparisonValidation()
     Require(type.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Student role declaration missing.");
     Require(Attribute.IsDefined(type.GetMethod("Compare")!, typeof(ValidateAntiForgeryTokenAttribute)), "Antiforgery declaration missing.");
     return Task.CompletedTask;
+}
+
+static async Task PracticeRecordsAreOwnerScoped()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.PracticeAttempts.Add(new PracticeAttempt { UserId = "student-b", Label = "Other record", Percentage = 75 });
+        await db.SaveChangesAsync();
+        var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "student-a"), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+        var controller = new PracticeController(db) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+        var invalid = await controller.Create(new PracticeInput { Label = " ", Percentage = 101 });
+        Require(invalid is ViewResult && await db.PracticeAttempts.CountAsync() == 1, "Invalid practice record was saved.");
+        controller.ModelState.Clear();
+        Require(await controller.Create(new PracticeInput { Label = " Example ", Percentage = 50 }) is RedirectToActionResult, "Practice record was not saved.");
+        var result = await controller.Index() as ViewResult;
+        var page = result?.Model as PracticePage;
+        Require(page is not null && page.Attempts.Count == 1 && page.Attempts[0].UserId == "student-a" && page.Attempts[0].Label == "Example", "Practice records are not owner scoped.");
+        Require(typeof(PracticeController).GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Student role declaration missing.");
+        Require(Attribute.IsDefined(typeof(PracticeController).GetMethod("Create")!, typeof(ValidateAntiForgeryTokenAttribute)), "Antiforgery declaration missing.");
+    }
 }
 
 sealed class MemoryTempDataProvider : ITempDataProvider
