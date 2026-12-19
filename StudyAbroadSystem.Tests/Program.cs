@@ -31,6 +31,7 @@ await Run("planning records cannot be updated by another user", PlanningRecordRe
 await Run("planning rejects invalid categories and progress", PlanningRejectsInvalidValues);
 await Run("Identity confirmation, student role and reset token replay", IdentityConfirmationAndReplay);
 await Run("application tracker enforces owner isolation", ApplicationOwnerIsolation);
+await Run("application history pagination is owner scoped and stable", ApplicationPagination);
 await Run("application tracker refuses stale and invalid status changes", ApplicationStatusValidation);
 await Run("planning status and confirmed deletion reject stale or foreign records", PlanningMaintenance);
 await Run("application description and confirmed deletion reject stale or foreign records", ApplicationMaintenance);
@@ -318,6 +319,29 @@ static ApplicationsController Applications(ApplicationDbContext db, string id)
         ControllerContext = new ControllerContext { HttpContext = context },
         TempData = new TempDataDictionary(context, new MemoryTempDataProvider())
     };
+}
+static async Task ApplicationPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var universityId = (await db.Universities.SingleAsync()).Id;
+        for (var i = 0; i < 205; i++) db.ApplicationRecords.Add(new ApplicationRecord { UserId = "student-a", UniversityId = universityId, ProgrammeDescription = $"Fictional {i}" });
+        db.ApplicationRecords.Add(new ApplicationRecord { UserId = "student-b", UniversityId = universityId, ProgrammeDescription = "Other fictional application" });
+        await db.SaveChangesAsync();
+        var owner = Applications(db, "student-a");
+        var first = (await owner.Index() as ViewResult)?.Model as ApplicationPage;
+        Require(first is not null && first.Entries.Count == 200 && first.NextBeforeId.HasValue && first.Entries.All(x => x.UserId == "student-a"), "Latest application page was incorrect or leaked records.");
+        var cursor = first!.NextBeforeId!.Value;
+        var ids = first.Entries.Select(x => x.Id).ToHashSet();
+        db.ApplicationRecords.Add(new ApplicationRecord { UserId = "student-a", UniversityId = universityId, ProgrammeDescription = "New fictional application" });
+        await db.SaveChangesAsync();
+        var older = (await owner.Index(cursor) as ViewResult)?.Model as ApplicationPage;
+        Require(older is not null && older.Entries.Count == 5 && !older.NextBeforeId.HasValue && older.Entries.All(x => x.UserId == "student-a" && x.Id < cursor && !ids.Contains(x.Id)), "Older application page was incorrect.");
+        var other = (await Applications(db, "student-b").Index(cursor) as ViewResult)?.Model as ApplicationPage;
+        Require(other is not null && other.Entries.All(x => x.UserId == "student-b"), "Another owner could read applications using a cursor.");
+        Require(await owner.Index(0) is BadRequestResult, "Invalid application cursor was accepted.");
+    }
 }
 static async Task ApplicationOwnerIsolation()
 {

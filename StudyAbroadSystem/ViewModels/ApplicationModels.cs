@@ -10,5 +10,7 @@ public class ApplicationPage
 {
     public ApplicationInput Input { get; init; } = new();
     public IReadOnlyList<ApplicationRecord> Entries { get; init; } = Array.Empty<ApplicationRecord>();
+    public int? BeforeId { get; init; }
+    public int? NextBeforeId { get; init; }
     public IReadOnlyList<University> Universities { get; init; } = Array.Empty<University>();
 }
