@@ -54,6 +54,7 @@ await Run("comparison includes only the current student's shortlist", Comparison
 await Run("experience posts respect ownership and discoverability", ExperiencesRespectPrivacy);
 await Run("admin verification requires a different confirmed alumni account", AlumniVerificationIsAudited);
 await Run("document metadata is owner scoped and stale edits are rejected", DocumentMetadataOwnership);
+await Run("document metadata pagination is owner scoped and stable", DocumentPagination);
 await Run("notification inbox, read and deletion are owner scoped", NotificationsArePrivate);
 await Run("notification history is owner scoped and cursor paginated", NotificationPagination);
 await Run("messages require accepted connection membership and stop after disconnect", ConversationPrivacy);
@@ -920,6 +921,28 @@ static DocumentsController Documents(ApplicationDbContext db, string id)
 {
     var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
     return new DocumentsController(db) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+}
+static async Task DocumentPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        for (var i = 0; i < 205; i++) db.DocumentRecords.Add(new DocumentRecord { UserId = "student-a", Label = $"Fictional {i}", Kind = "Fictional" });
+        db.DocumentRecords.Add(new DocumentRecord { UserId = "student-b", Label = "Other person's fictional record", Kind = "Fictional" });
+        await db.SaveChangesAsync();
+        var owner = Documents(db, "student-a");
+        var first = (await owner.Index() as ViewResult)?.Model as DocumentPage;
+        Require(first is not null && first.Records.Count == 200 && first.NextBeforeId.HasValue && first.Records.All(x => x.UserId == "student-a"), "Latest document page was incorrect or leaked records.");
+        var cursor = first!.NextBeforeId!.Value;
+        var ids = first.Records.Select(x => x.Id).ToHashSet();
+        db.DocumentRecords.Add(new DocumentRecord { UserId = "student-a", Label = "New fictional record", Kind = "Fictional" });
+        await db.SaveChangesAsync();
+        var older = (await owner.Index(cursor) as ViewResult)?.Model as DocumentPage;
+        Require(older is not null && older.Records.Count == 5 && !older.NextBeforeId.HasValue && older.Records.All(x => x.UserId == "student-a" && x.Id < cursor && !ids.Contains(x.Id)), "Older document page was incorrect.");
+        var other = (await Documents(db, "student-b").Index(cursor) as ViewResult)?.Model as DocumentPage;
+        Require(other is not null && other.Records.All(x => x.UserId == "student-b"), "Another owner could read these records with a cursor.");
+        Require(await owner.Index(0) is BadRequestResult, "Invalid document cursor was accepted.");
+    }
 }
 static async Task DocumentMetadataOwnership()
 {

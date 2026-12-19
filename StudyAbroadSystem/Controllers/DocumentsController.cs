@@ -12,14 +12,21 @@ namespace StudyAbroadSystem.Controllers;
 public class DocumentsController(ApplicationDbContext db) : Controller
 {
     private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
-    private async Task<DocumentPage> PageFor(string userId, DocumentInput? input = null) => new()
+    private async Task<DocumentPage> PageFor(string userId, DocumentInput? input = null, int? beforeId = null)
     {
-        Input = input ?? new DocumentInput { Status = DocumentRecordStatus.ToPrepare },
-        Records = await db.DocumentRecords.AsNoTracking().Where(x => x.UserId == userId).OrderByDescending(x => x.Id).Take(200).ToListAsync()
-    };
-    [HttpGet] public async Task<IActionResult> Index()
+        var query = db.DocumentRecords.AsNoTracking().Where(x => x.UserId == userId);
+        if (beforeId.HasValue) query = query.Where(x => x.Id < beforeId.Value);
+        var records = await query.OrderByDescending(x => x.Id).Take(201).ToListAsync();
+        var hasMore = records.Count > 200;
+        if (hasMore) records.RemoveAt(200);
+        return new DocumentPage { Input = input ?? new DocumentInput { Status = DocumentRecordStatus.ToPrepare },
+            Records = records, BeforeId = beforeId, NextBeforeId = hasMore ? records[^1].Id : null };
+    }
+    [HttpGet] public async Task<IActionResult> Index(int? beforeId = null)
     {
-        var id = CurrentUserId; return id is null ? Forbid() : View(await PageFor(id));
+        var id = CurrentUserId; if (id is null) return Forbid();
+        if (!ModelState.IsValid || (beforeId.HasValue && beforeId.Value < 1)) return BadRequest();
+        return View(await PageFor(id, beforeId: beforeId));
     }
     [HttpPost, ValidateAntiForgeryToken] public async Task<IActionResult> Create(DocumentInput input)
     {

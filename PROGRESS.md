@@ -1,8 +1,10 @@
 # StudyAbroadSystem progress
 
-[PROGRESS] Phases 1–12 — incomplete prototype; build and execution blocked
+[PROGRESS] Phases 1–12 — incomplete prototype; Windows synthetic build/tests reported, final integration unverified
 
-## Scope and evidence
+The initial phase assessment and commands immediately below are historical; later entries record subsequent implementation and evidence. Most recently, the owner reported a successful Windows build and 59/59 synthetic checks at `9e9db99`; later code changes remain unverified until tested. Arena itself has no .NET SDK. The overall project and final acceptance remain incomplete.
+
+## Initial scope and evidence (historical)
 
 The user authorised a new application, ASP.NET Core 8 and EF Core SQLite, clearly labelled fictional demo content, direct implementation without an SDK, and proceeding without phase-approval pauses. The original checkout contained only README and licence files. The repository was clean before task changes. .NET 8 reached end of support on 10 November 2026; the user explicitly chose it for local compatibility.
 
@@ -479,3 +481,11 @@ Executed source-level header/ownership assertions, five existing synthetic SQL s
 ## Owner-reported Windows rerun — 9e9db99
 
 The owner reported `dotnet build .\StudyAbroadSystem.Tests\StudyAbroadSystem.Tests.csproj` succeeded at `9e9db99`, followed by `dotnet run --no-build --no-restore --project .\StudyAbroadSystem.Tests\StudyAbroadSystem.Tests.csproj`: 59/59 synthetic checks passed, exit code 0, including the corrected retained-message test. This supersedes the 58/59 result at `35c14ef` for that corrected assertion; it does not establish end-to-end HTTP, browser, concurrent access, SMTP, real provider or migration correctness. The SDK version was not printed in this rerun. No existing database migration or initialization was reported. Builder/Red Team/Auditor and Chair remain same-assistant review passes; production use and completion are not claimed.
+
+## [PROGRESS] Phase 6 of 12 — document metadata pagination implemented, unverified
+
+Builder added owner-scoped descending keyset pagination to the document metadata list so records older than the first 200 can be accessed; the cursor is validated and every page filters by the authenticated owner. The UI offers older/latest navigation and explains that mutations return to the latest page. Added a synthetic direct-controller case covering 205 records, another owner, new insertions and invalid cursors. Changed `Controllers/DocumentsController.cs`, `ViewModels/DocumentModels.cs`, `Views/Documents/Index.cshtml`, and `StudyAbroadSystem.Tests/Program.cs`; no database schema or migration changed.
+
+Commands actually run: five Python synthetic SQL scripts (`role_eligibility_sql_test.py`, `sop_invite_sql_test.py`, `sandbox_evidence_sql_test.py`, `sandbox_snapshot_sql_test.py`, `sandbox_intent_sql_test.py`), `node --check StudyAbroadSystem/wwwroot/js/theme.js`, `node StudyAbroadSystem.Tests/theme.test.js`, `git diff --check`: passed, but do not test this new C# pagination. `command -v dotnet` reported unavailable. New C#/Razor and added test are unbuilt/unrun here. The owner-reported 59/59 at `9e9db99` predates this change.
+
+Red Team flags owner/cursor authorization, concurrent deletion, browser controls and post-action page navigation as unverified. Auditor notes independent C#/HTTP/accessibility checks and comprehensive project validation remain outstanding. Chair keeps this phase and overall project incomplete. These are same-assistant review passes, not independent subagents. No existing database was accessed, initialized or migrated; sandbox payment dispatch, callbacks and reconciliation remain disabled, and SMTP/provider/browser/security testing and separately approved backup/migration remain outstanding.
