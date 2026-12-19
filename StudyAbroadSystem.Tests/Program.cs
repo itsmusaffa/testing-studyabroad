@@ -18,6 +18,7 @@ using StudyAbroadSystem.ViewModels;
 var failures = new List<string>();
 var total = 0;
 await Run("profile uses the authenticated user", ProfileIsOwned);
+await Run("fictional student profiles validate interests and reject stale saves", StudentProfileRevision);
 await Run("shortlist rejects another user's entry", CannotRemoveAnotherUsersEntry);
 await Run("shortlist reads are owner scoped", ReadsAreOwnerScoped);
 await Run("shortlist prevents duplicate user and university pairs", DuplicateIsRejected);
@@ -135,6 +136,29 @@ static StudentController Controller(ApplicationDbContext db, string id)
 }
 static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
 
+static async Task StudentProfileRevision()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var owner = Controller(db, "student-a");
+        Require(await owner.Profile(new StudentProfileInput { DisplayName = " Sample ", SubjectInterest = " Fictional science ", StudyLevel = "Masters" }) is RedirectToActionResult, "Profile creation failed.");
+        db.ChangeTracker.Clear();
+        var created = await db.StudentProfiles.AsNoTracking().SingleAsync();
+        Require(created.UserId == "student-a" && created.Revision == 1 && created.SubjectInterest == "Fictional science" && created.StudyLevel == "Masters", "Fictional profile values were incorrect.");
+        var duplicate = Controller(db, "student-a");
+        Require(await duplicate.Profile(new StudentProfileInput { DisplayName = "Duplicate" }) is ViewResult && !duplicate.ModelState.IsValid, "Concurrent first save overwrote an existing profile.");
+        var update = Controller(db, "student-a");
+        Require(await update.Profile(new StudentProfileInput { DisplayName = "Updated", SubjectInterest = "", StudyLevel = "Doctoral", ExpectedRevision = 1 }) is RedirectToActionResult, "Profile update failed.");
+        var stale = Controller(db, "student-a");
+        Require(await stale.Profile(new StudentProfileInput { DisplayName = "Stale", ExpectedRevision = 1 }) is ViewResult && !stale.ModelState.IsValid, "Stale profile update was accepted.");
+        var invalid = Controller(db, "student-b");
+        Require(await invalid.Profile(new StudentProfileInput { DisplayName = "Other", StudyLevel = "Invented" }) is ViewResult && !invalid.ModelState.IsValid, "Invalid level was accepted.");
+        var current = await db.StudentProfiles.AsNoTracking().SingleAsync();
+        Require(current.UserId == "student-a" && current.DisplayName == "Updated" && current.StudyLevel == "Doctoral" && current.SubjectInterest is null && current.Revision == 2, "A stale or foreign action changed the profile.");
+        Require(await Controller(db, "student-b").Profile() is ViewResult { Model: StudentProfileInput { ExpectedRevision: 0, DisplayName: "" } }, "Another student's profile was returned.");
+    }
+}
 static async Task ProfileIsOwned()
 {
     var (connection, db) = await Setup();

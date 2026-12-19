@@ -11,6 +11,9 @@ public class StudentProfile
 
     [Required, MaxLength(100)]
     public string DisplayName { get; set; } = "";
+    [MaxLength(100)] public string? SubjectInterest { get; set; }
+    [MaxLength(20)] public string? StudyLevel { get; set; }
+    public int Revision { get; set; } = 1;
 }
 
 public class UniversityShortlistEntry

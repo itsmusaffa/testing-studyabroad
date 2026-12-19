@@ -8,6 +8,9 @@ public class StudentProfileInput
     [Required, StringLength(100)]
     [Display(Name = "Display name")]
     public string DisplayName { get; set; } = "";
+    [StringLength(100)] public string? SubjectInterest { get; set; }
+    public string? StudyLevel { get; set; }
+    public int ExpectedRevision { get; set; }
 }
 
 public class ShortlistComparisonPage

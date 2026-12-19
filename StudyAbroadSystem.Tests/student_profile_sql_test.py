@@ -1,0 +1,26 @@
+"""Synthetic SQLite constraint exercise; not EF, HTTP, data migration or concurrency testing."""
+from pathlib import Path
+import re
+import sqlite3
+source = (Path(__file__).resolve().parent.parent / 'StudyAbroadSystem/Data/ApplicationDbContext.cs').read_text(encoding='utf-8')
+names = ['CK_StudentProfiles_DisplayName', 'CK_StudentProfiles_Subject', 'CK_StudentProfiles_StudyLevel', 'CK_StudentProfiles_Revision']
+constraints = []
+for name in names:
+    match = re.search(r'HasCheckConstraint\("' + name + r'",\s*"([^"]+)"\)', source)
+    assert match, name
+    constraints.append('CONSTRAINT "' + name + '" CHECK (' + match.group(1) + ')')
+with sqlite3.connect(':memory:') as db:
+    db.execute('CREATE TABLE StudentProfiles (UserId TEXT PRIMARY KEY, DisplayName TEXT NOT NULL, SubjectInterest TEXT, StudyLevel TEXT, Revision INTEGER NOT NULL, ' + ', '.join(constraints) + ')')
+    db.execute('INSERT INTO StudentProfiles VALUES (?, ?, ?, ?, ?)', ('a', 'Fictional student', None, None, 1))
+    for row in [('b', ' ', None, None, 1), ('b', 'Fictional', ' ', None, 1), ('b', 'Fictional', None, 'Invented', 1), ('b', 'Fictional', None, None, 0)]:
+        try:
+            db.execute('INSERT INTO StudentProfiles VALUES (?, ?, ?, ?, ?)', row)
+        except sqlite3.IntegrityError:
+            pass
+        else:
+            raise AssertionError('Invalid fictional profile accepted')
+    assert db.execute('UPDATE StudentProfiles SET DisplayName=?, Revision=Revision+1 WHERE UserId=? AND Revision=?', ('Updated', 'a', 1)).rowcount == 1
+    assert db.execute('UPDATE StudentProfiles SET DisplayName=?, Revision=Revision+1 WHERE UserId=? AND Revision=?', ('Stale', 'a', 1)).rowcount == 0
+    assert db.execute('UPDATE StudentProfiles SET DisplayName=?, Revision=Revision+1 WHERE UserId=? AND Revision=?', ('Foreign', 'b', 2)).rowcount == 0
+    assert db.execute('SELECT DisplayName, Revision FROM StudentProfiles WHERE UserId=?', ('a',)).fetchone() == ('Updated', 2)
+print('PASS: synthetic student profile constraints and sample revision SQL (not EF, HTTP, migration or concurrency)')

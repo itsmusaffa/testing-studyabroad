@@ -37,7 +37,13 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         {
             entity.HasKey(x => x.UserId);
             entity.HasOne(x => x.User).WithOne().HasForeignKey<StudentProfile>(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
-            entity.ToTable(t => t.HasCheckConstraint("CK_StudentProfiles_DisplayName", "length(trim([DisplayName])) BETWEEN 1 AND 100"));
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_StudentProfiles_DisplayName", "length(trim([DisplayName])) BETWEEN 1 AND 100");
+                t.HasCheckConstraint("CK_StudentProfiles_Subject", "[SubjectInterest] IS NULL OR length(trim([SubjectInterest])) BETWEEN 1 AND 100");
+                t.HasCheckConstraint("CK_StudentProfiles_StudyLevel", "[StudyLevel] IS NULL OR [StudyLevel] IN ('Undergraduate', 'Masters', 'Doctoral', 'Undecided')");
+                t.HasCheckConstraint("CK_StudentProfiles_Revision", "[Revision] BETWEEN 1 AND 2147483647");
+            });
         });
         builder.Entity<UniversityShortlistEntry>(entity =>
         {
