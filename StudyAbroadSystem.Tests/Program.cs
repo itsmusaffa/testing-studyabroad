@@ -56,6 +56,7 @@ await Run("practice records are owner scoped and validated", PracticeRecordsAreO
 await Run("starter checklist is limited to the authenticated owner and allowed categories", PlanningStarterChecklist);
 await Run("booking request actions preserve their route and request view", BookingRequestActionNames);
 await Run("fictional SOP drafts are owner scoped and reject stale edits", SopDraftOwnershipAndConcurrency);
+await Run("fictional SOP export and deletion require ownership and current revision", SopExportAndDeletion);
 Console.WriteLine($"{total - failures.Count}/{total} checks passed.");
 if (failures.Count > 0) { foreach (var failure in failures) Console.Error.WriteLine(failure); return 1; }
 return 0;
@@ -885,6 +886,32 @@ static async Task SopDraftOwnershipAndConcurrency()
         Require(updated.Title == "Updated" && updated.Revision == 2 && updated.Body == "Revised fictional text", "Stale edit changed the record.");
         Require(typeof(SopController).GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Student authorization declaration missing.");
         Require(Attribute.IsDefined(typeof(SopController).GetMethod("Edit", [typeof(SopDraftInput)])!, typeof(ValidateAntiForgeryTokenAttribute)), "Edit antiforgery declaration missing.");
+    }
+}
+
+static async Task SopExportAndDeletion()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var draft = new SopDraft { UserId = "student-a", Title = "Sample title", Body = "Fictional text", Revision = 2 };
+        db.SopDrafts.Add(draft);
+        await db.SaveChangesAsync();
+        static SopController AsUser(ApplicationDbContext database, string id)
+        {
+            var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+            return new SopController(database) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+        }
+        var owner = AsUser(db, "student-a");
+        var outsider = AsUser(db, "student-b");
+        Require(await outsider.Download(draft.Id) is NotFoundResult, "Another user could download the draft.");
+        Require(await outsider.Delete(draft.Id, 2, true) is NotFoundResult, "Another user could delete the draft.");
+        var file = await owner.Download(draft.Id) as FileContentResult;
+        Require(file is not null && file.FileDownloadName == "fictional-sop-draft.txt" && System.Text.Encoding.UTF8.GetString(file.FileContents) == "Sample title\n\nFictional text", "Unexpected export content or filename.");
+        Require(await owner.Delete(draft.Id, 2, false) is BadRequestResult, "Deletion without confirmation was accepted.");
+        Require(await owner.Delete(draft.Id, 1, true) is RedirectToActionResult && await db.SopDrafts.AsNoTracking().AnyAsync(x => x.Id == draft.Id), "Stale deletion removed the draft.");
+        Require(await owner.Delete(draft.Id, 2, true) is RedirectToActionResult && !await db.SopDrafts.AsNoTracking().AnyAsync(x => x.Id == draft.Id), "Confirmed owner deletion failed.");
+        Require(Attribute.IsDefined(typeof(SopController).GetMethod("Delete")!, typeof(ValidateAntiForgeryTokenAttribute)), "Delete antiforgery declaration missing.");
     }
 }
 
