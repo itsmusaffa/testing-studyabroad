@@ -530,13 +530,18 @@ static async Task AdminGrantIsAudited()
     Require((await roles.CreateAsync(new IdentityRole(AppRoles.Tutor))).Succeeded, "Role creation failed.");
     var target = new ApplicationUser { UserName = "fictional-target@example.invalid", Email = "fictional-target@example.invalid" };
     Require((await users.CreateAsync(target, "LongSynthetic1!Password")).Succeeded, "Target creation failed.");
-    Require((await users.ConfirmEmailAsync(target, await users.GenerateEmailConfirmationTokenAsync(target))).Succeeded, "Synthetic confirmation failed.");
     var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "synthetic-admin"), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test")) };
     var controller = new AdminController(db, users, roles) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
     Require(await controller.GrantRole(new RoleGrantInput { UserId = target.Id, Role = AppRoles.Admin }) is BadRequestResult, "Admin elevation was accepted.");
+    Require(await controller.GrantRole(new RoleGrantInput { UserId = target.Id, Role = AppRoles.Tutor }) is RedirectToActionResult && !await users.IsInRoleAsync(target, AppRoles.Tutor) && !await db.AdminAuditEntries.AnyAsync(), "Unconfirmed account received a role or audit.");
+    Require((await users.ConfirmEmailAsync(target, await users.GenerateEmailConfirmationTokenAsync(target))).Succeeded, "Synthetic confirmation failed.");
+    var previousStamp = await users.GetSecurityStampAsync(target);
     Require(await controller.GrantRole(new RoleGrantInput { UserId = target.Id, Role = AppRoles.Tutor }) is RedirectToActionResult, "Grant failed.");
     Require(await users.IsInRoleAsync(target, AppRoles.Tutor), "Tutor role was not assigned.");
-    Require(await db.AdminAuditEntries.CountAsync(x => x.ActorUserId == "synthetic-admin" && x.TargetUserId == target.Id && x.Action == "Grant:Tutor") == 1, "Grant audit was not written.");
+    var currentStamp = await users.GetSecurityStampAsync(target);
+    Require(currentStamp != previousStamp, "Grant did not rotate the security stamp.");
+    Require(await controller.GrantRole(new RoleGrantInput { UserId = target.Id, Role = AppRoles.Tutor }) is RedirectToActionResult && await users.GetSecurityStampAsync(target) == currentStamp, "Duplicate grant rotated stamp.");
+    Require(await db.AdminAuditEntries.CountAsync(x => x.ActorUserId == "synthetic-admin" && x.TargetUserId == target.Id && x.Action == "Grant:Tutor") == 1, "Grant audit was not written exactly once.");
 }
 static async Task AdminRoleRemoval()
 {

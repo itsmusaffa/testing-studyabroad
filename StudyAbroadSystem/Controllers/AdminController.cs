@@ -42,26 +42,29 @@ public class AdminController(ApplicationDbContext db, UserManager<ApplicationUse
         var actor = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (actor is null) return Forbid();
         // Admin elevation and role removal are deliberately not supported by this action.
-        if (!ModelState.IsValid || (input.Role != AppRoles.Tutor && input.Role != AppRoles.Alumni)) return BadRequest();
+        if (!ModelState.IsValid || string.IsNullOrWhiteSpace(input.UserId) || input.UserId.Length > 450 || (input.Role != AppRoles.Tutor && input.Role != AppRoles.Alumni)) return BadRequest();
+        if (!await roles.RoleExistsAsync(input.Role)) { TempData["Notice"] = "The role is unavailable."; return RedirectToAction(nameof(Index)); }
+        await using var tx = await db.Database.BeginTransactionAsync();
+        // The INSERT rechecks confirmation and the exact permitted role in the database;
+        // duplicate requests do not change the security stamp or create duplicate audits.
+        var inserted = await db.Database.ExecuteSqlInterpolatedAsync($@"INSERT INTO [AspNetUserRoles] ([UserId], [RoleId])
+            SELECT u.[Id], r.[Id] FROM [AspNetUsers] AS u CROSS JOIN [AspNetRoles] AS r
+            WHERE u.[Id] = {input.UserId} AND u.[EmailConfirmed] = 1 AND r.[Name] = {input.Role}
+            ON CONFLICT([UserId], [RoleId]) DO NOTHING");
+        if (inserted != 1)
+        {
+            if (!await db.Users.AsNoTracking().AnyAsync(x => x.Id == input.UserId)) return NotFound();
+            TempData["Notice"] = "The role was already assigned, or the target is no longer eligible.";
+            return RedirectToAction(nameof(Index));
+        }
         var target = await users.FindByIdAsync(input.UserId);
         if (target is null) return NotFound();
-        if (!target.EmailConfirmed || !await roles.RoleExistsAsync(input.Role))
-        {
-            TempData["Notice"] = "The role could not be granted. The target must have a confirmed account and the role must exist.";
-            return RedirectToAction(nameof(Index));
-        }
-        if (await users.IsInRoleAsync(target, input.Role))
-        {
-            TempData["Notice"] = "The account already has that role.";
-            return RedirectToAction(nameof(Index));
-        }
-        await using var tx = await db.Database.BeginTransactionAsync();
-        var result = await users.AddToRoleAsync(target, input.Role);
-        if (!result.Succeeded) { TempData["Notice"] = "The role could not be granted."; return RedirectToAction(nameof(Index)); }
+        var stamp = await users.UpdateSecurityStampAsync(target);
+        if (!stamp.Succeeded) { TempData["Notice"] = "The role could not be granted safely."; return RedirectToAction(nameof(Index)); }
         db.AdminAuditEntries.Add(new AdminAuditEntry { ActorUserId = actor, TargetUserId = target.Id, Action = "Grant:" + input.Role });
         await db.SaveChangesAsync();
         await tx.CommitAsync();
-        TempData["Notice"] = "The role was granted. The user may need to sign in again.";
+        TempData["Notice"] = "The role was granted and existing sign-ins invalidated. The user must sign in again.";
         return RedirectToAction(nameof(Index));
     }
     [HttpPost, ValidateAntiForgeryToken] public async Task<IActionResult> RemoveRole(string? userId, string? role, bool confirm)
