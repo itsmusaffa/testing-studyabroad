@@ -57,6 +57,9 @@ public class PlanningController(ApplicationDbContext db) : Controller
         if (!ModelState.IsValid) return BadRequest();
         string[]? titles = category switch
         {
+            PlanningCategory.Application => ["Check the institution's current application process", "Record a personal reminder for application dates", "Review your application directly with the institution"],
+            PlanningCategory.Document => ["Check which documents the institution requests", "Plan how to obtain documents from their issuer", "Check document submission instructions directly"],
+            PlanningCategory.Eligibility => ["Check the institution's published entry criteria", "Confirm current requirements with the institution", "List questions for the relevant admissions office"],
             PlanningCategory.TestPreparation => ["Check accepted tests with the institution", "Plan practice sessions", "Check registration instructions with the test provider"],
             PlanningCategory.SopReview => ["Check the institution's statement instructions", "Plan a personal outline outside this application", "Arrange independent feedback and revise"],
             _ => null

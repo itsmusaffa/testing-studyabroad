@@ -41,6 +41,7 @@ await Run("planning status and confirmed deletion reject stale or foreign record
 await Run("application description and confirmed deletion reject stale or foreign records", ApplicationMaintenance);
 await Run("alumni connection is owner-scoped and state-checked", AlumniConnectionState);
 await Run("connection history pages stay scoped and permit old disconnects", AlumniConnectionPagination);
+await Run("alumni profile pages retain eligibility and separate history cursor", AlumniDirectoryPagination);
 await Run("hidden alumni profiles do not appear in the directory", HiddenAlumniAreNotDiscoverable);
 await Run("admin role grant is restricted and audited", AdminGrantIsAudited);
 await Run("role removal blocks active work, hides profiles and rotates security stamps", AdminRoleRemoval);
@@ -57,10 +58,12 @@ await Run("student and tutor booking history pages are scoped", BookingHistoryPa
 await Run("booking requests require current confirmed tutor eligibility", BookingRequiresEligibleTutor);
 await Run("overlapping tutor bookings cannot both be accepted", BookingRejectsOverlap);
 await Run("student rescheduling releases acceptance and awaits review", BookingRescheduleResetsStatus);
+await Run("accepted tutor session messages are participant scoped and deletable", BookingMessagePrivacy);
 await Run("tutor profile visibility is controlled by its owner", TutorProfileVisibility);
 await Run("tutor directory pages retain search and eligibility", TutorDirectoryPagination);
 await Run("alumni profile defaults to private for its owner", AlumniProfileIsOwnerScoped);
 await Run("comparison includes only the current student's shortlist", ComparisonIsOwnerScoped);
+await Run("comparison pages expose all shortlisted sample institutions", ComparisonPagination);
 await Run("experience posts respect ownership and discoverability", ExperiencesRespectPrivacy);
 await Run("experience directory pages retain visibility filters", ExperienceDirectoryPagination);
 await Run("own experience pages expose older posts without other authors", OwnExperiencePagination);
@@ -84,6 +87,7 @@ await Run("percentage comparison validates user-supplied values", PercentageComp
 await Run("practice records are owner scoped and validated", PracticeRecordsAreOwnerScoped);
 await Run("practice history pages keep older records owner scoped", PracticeHistoryPagination);
 await Run("fictional quiz checks complete valid answers without saving results", FictionalQuizIsGraded);
+await Run("fictional language quiz validates and grades without saving results", FictionalLanguageQuizIsGraded);
 await Run("starter checklist is limited to the authenticated owner and allowed categories", PlanningStarterChecklist);
 await Run("booking request actions preserve their route and request view", BookingRequestActionNames);
 await Run("fictional SOP drafts are owner scoped and reject stale edits", SopDraftOwnershipAndConcurrency);
@@ -455,6 +459,36 @@ static AlumniController Alumni(ApplicationDbContext db, string id, string role)
         TempData = new TempDataDictionary(context, new MemoryTempDataProvider())
     };
 }
+static async Task AlumniDirectoryPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.Roles.Add(new IdentityRole { Id = "directory-alumni-role", Name = AppRoles.Alumni, NormalizedName = "ALUMNI" });
+        for (var i = 0; i < 105; i++)
+        {
+            var id = $"alumni-{i:D3}";
+            db.Users.Add(new ApplicationUser { Id = id, UserName = id + "@example.invalid", EmailConfirmed = true });
+            db.UserRoles.Add(new IdentityUserRole<string> { UserId = id, RoleId = "directory-alumni-role" });
+            db.AlumniProfiles.Add(new AlumniProfile { UserId = id, DisplayName = "Fictional matching alumni", IsDiscoverable = true });
+        }
+        db.AlumniProfiles.Add(new AlumniProfile { UserId = "student-b", DisplayName = "Hidden matching alumni", IsDiscoverable = false });
+        await db.SaveChangesAsync();
+        var controller = Alumni(db, "student-a", AppRoles.Student);
+        var first = (await controller.Index("matching", 999) as ViewResult)?.Model as AlumniDirectoryPage;
+        Require(first is not null && first.Profiles.Count == 100 && first.NextAfterProfileId is not null && first.BeforeId == 999 && first.Profiles.All(x => x.IsDiscoverable), "First alumni page was incorrect.");
+        var next = (await controller.Index("matching", 999, first!.NextAfterProfileId) as ViewResult)?.Model as AlumniDirectoryPage;
+        Require(next is not null && next.Profiles.Count == 5 && next.NextAfterProfileId is null && next.BeforeId == 999 && next.Query == "matching" && next.Profiles.All(x => !first.Profiles.Any(y => y.UserId == x.UserId)), "Later alumni page was inaccessible or duplicated.");
+        var hidden = (await controller.Index("Hidden") as ViewResult)?.Model as AlumniDirectoryPage;
+        Require(hidden is not null && hidden.Profiles.Count == 0, "Hidden alumni profile appeared in search.");
+        var target = next!.Profiles[0].UserId;
+        await db.UserRoles.Where(x => x.UserId == target && x.RoleId == "directory-alumni-role").ExecuteDeleteAsync();
+        var refreshed = (await controller.Index("matching", 999, first.NextAfterProfileId) as ViewResult)?.Model as AlumniDirectoryPage;
+        Require(refreshed is not null && refreshed.Profiles.Count == 4 && refreshed.Profiles.All(x => x.UserId != target), "Removed alumni role remained visible.");
+        Require(await controller.RequestConnection(target) is NotFoundResult, "Removed alumni role accepted a connection.");
+        Require(await controller.Index(null, null, " ") is BadRequestResult && await controller.Index(null, null, new string('x', 451)) is BadRequestResult, "Invalid profile cursor was accepted.");
+    }
+}
 static async Task AlumniConnectionPagination()
 {
     var (connection, db) = await Setup();
@@ -673,6 +707,26 @@ static async Task SandboxQuotesAreScoped()
         await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Pending));
         Require(await owner.SandboxQuote(booking.Id) is NotFoundResult, "A pending booking received an estimate.");
     }
+}
+static Task FictionalLanguageQuizIsGraded()
+{
+    static FictionalLanguageQuizController AsStudent()
+    {
+        var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "student-a"), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+        return new FictionalLanguageQuizController { ControllerContext = new ControllerContext { HttpContext = context } };
+    }
+    var controller = AsStudent();
+    Require(controller.Index() is ViewResult { Model: FictionalQuizPage { Feedback: null } page } && page.Questions.Count == 5, "Language questions were not presented.");
+    var incomplete = controller.Check(new Dictionary<int, string> { [1] = "A" }) as ViewResult;
+    Require(incomplete?.Model is FictionalQuizPage { Feedback: null } && !controller.ModelState.IsValid, "Incomplete language answers were accepted.");
+    var valid = AsStudent();
+    var answers = new Dictionary<int, string> { [1] = "A", [2] = "B", [3] = "C", [4] = "A", [5] = "B" };
+    var result = valid.Check(answers) as ViewResult;
+    Require(result?.Model is FictionalQuizPage { CorrectCount: 5 } graded && graded.Feedback?.Count == 5, "Language grading was incorrect.");
+    answers[5] = "invalid";
+    Require(!FictionalLanguageQuiz.AreValid(answers), "Invalid answer was accepted.");
+    Require(Attribute.IsDefined(typeof(FictionalLanguageQuizController).GetMethod("Check")!, typeof(ValidateAntiForgeryTokenAttribute)), "Language quiz antiforgery declaration missing.");
+    return Task.CompletedTask;
 }
 static Task FictionalQuizIsGraded()
 {
@@ -1003,6 +1057,54 @@ static async Task BookingRescheduleResetsStatus()
         Require(afterStaleEdit.Status == BookingStatus.Accepted && afterStaleEdit.DurationMinutes == 45, "Stale reschedule overwrote the accepted request.");
     }
 }
+static async Task BookingMessagePrivacy()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        (await db.Users.SingleAsync(x => x.Id == "student-a")).EmailConfirmed = true;
+        (await db.Users.SingleAsync(x => x.Id == "student-b")).EmailConfirmed = true;
+        db.Users.Add(new ApplicationUser { Id = "student-c", UserName = "c@example.invalid", EmailConfirmed = true });
+        db.Roles.AddRange(new IdentityRole { Id = "bm-student", Name = AppRoles.Student, NormalizedName = "STUDENT" }, new IdentityRole { Id = "bm-tutor", Name = AppRoles.Tutor, NormalizedName = "TUTOR" });
+        db.UserRoles.AddRange(new IdentityUserRole<string> { UserId = "student-a", RoleId = "bm-student" }, new IdentityUserRole<string> { UserId = "student-b", RoleId = "bm-tutor" }, new IdentityUserRole<string> { UserId = "student-c", RoleId = "bm-student" });
+        db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor" });
+        var booking = new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = 2000000000, DurationMinutes = 30, Status = BookingStatus.Accepted };
+        db.BookingRequests.Add(booking); await db.SaveChangesAsync();
+        static BookingMessagesController AsUser(ApplicationDbContext database, string id, string role)
+        {
+            var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, role)], "test")) };
+            return new BookingMessagesController(database) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+        }
+        var owner = AsUser(db, "student-a", AppRoles.Student);
+        var tutor = AsUser(db, "student-b", AppRoles.Tutor);
+        var outsider = AsUser(db, "student-c", AppRoles.Student);
+        Require(await outsider.Thread(booking.Id) is NotFoundResult && await outsider.Send(booking.Id, "Other fictional text") is NotFoundResult, "Outsider accessed a session thread.");
+        await db.Database.ExecuteSqlRawAsync("CREATE TRIGGER FailBookingMessageNotice BEFORE INSERT ON UserNotifications BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END;");
+        var noticeFailure = false;
+        try { await owner.Send(booking.Id, "Rollback fictional text"); }
+        catch (DbUpdateException) { noticeFailure = true; }
+        db.ChangeTracker.Clear();
+        Require(noticeFailure && !await db.BookingMessages.AsNoTracking().AnyAsync() && !await db.UserNotifications.AsNoTracking().AnyAsync(), "Message was committed despite notice failure.");
+        await db.Database.ExecuteSqlRawAsync("DROP TRIGGER FailBookingMessageNotice;");
+        Require(await owner.Send(booking.Id, " Fictional message ") is RedirectToActionResult, "Participant could not send.");
+        var sent = await db.BookingMessages.AsNoTracking().SingleAsync();
+        Require(sent.SenderUserId == "student-a" && sent.Body == "Fictional message", "Sender or text was incorrect.");
+        var tutorNotice = await db.UserNotifications.AsNoTracking().SingleAsync();
+        Require(tutorNotice.RecipientUserId == "student-b" && tutorNotice.Target == NotificationTarget.TutorBookings && !tutorNotice.Message.Contains(sent.Body), "Notice recipient, target or privacy was wrong.");
+        Require(await tutor.Send(booking.Id, "Tutor fictional reply") is RedirectToActionResult, "Tutor could not send.");
+        Require(await db.UserNotifications.AsNoTracking().AnyAsync(x => x.RecipientUserId == "student-a" && x.Target == NotificationTarget.StudentBookings && !x.Message.Contains("Tutor fictional reply")), "Student notice missing or included message text.");
+        var thread = (await tutor.Thread(booking.Id) as ViewResult)?.Model as BookingConversationPage;
+        Require(thread is not null && thread.Messages.Count == 2 && thread.Messages.Any(x => x.Id == sent.Id), "Tutor could not read accepted session message.");
+        Require(await tutor.Delete(sent.Id, true) is NotFoundResult && await owner.Delete(sent.Id, false) is BadRequestResult, "Sender deletion protections failed.");
+        await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Cancelled));
+        Require(await tutor.Thread(booking.Id) is NotFoundResult && await owner.Send(booking.Id, "After cancel") is NotFoundResult, "Closed session allowed thread access or send.");
+        await db.UserRoles.Where(x => x.UserId == "student-a" && x.RoleId == "bm-student").ExecuteDeleteAsync();
+        var retained = (await owner.MySent() as ViewResult)?.Model as OwnBookingMessagesPage;
+        Require(retained is not null && retained.Messages.Count == 1, "Sender could not find retained messages after role removal.");
+        Require(await owner.Delete(sent.Id, true) is RedirectToActionResult && !await db.BookingMessages.AsNoTracking().AnyAsync(x => x.Id == sent.Id) && await db.UserNotifications.CountAsync() == 2, "Sender could not delete retained message or notices were unexpectedly deleted.");
+        Require(Attribute.IsDefined(typeof(BookingMessagesController).GetMethod("Send")!, typeof(ValidateAntiForgeryTokenAttribute)) && Attribute.IsDefined(typeof(BookingMessagesController).GetMethod("Delete")!, typeof(ValidateAntiForgeryTokenAttribute)), "Message antiforgery declaration missing.");
+    }
+}
 static TutorsController Tutors(ApplicationDbContext db, string id)
 {
     var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, AppRoles.Tutor)], "test")) };
@@ -1084,6 +1186,27 @@ static async Task AlumniProfileIsOwnerScoped()
         Require(!(await db.AlumniProfiles.AsNoTracking().SingleAsync()).IsDiscoverable, "Stale alumni request changed privacy.");
     }
 }
+static async Task ComparisonPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var country = await db.Countries.SingleAsync();
+        for (var i = 0; i < 25; i++) db.Universities.Add(new University { CountryId = country.Id, Name = $"Fictional sample {i}", City = "Sample city" });
+        await db.SaveChangesAsync();
+        var universities = await db.Universities.OrderBy(x => x.Id).ToListAsync();
+        foreach (var u in universities.Take(25)) db.UniversityShortlistEntries.Add(new UniversityShortlistEntry { UserId = "student-a", UniversityId = u.Id });
+        db.UniversityShortlistEntries.Add(new UniversityShortlistEntry { UserId = "student-b", UniversityId = universities[25].Id });
+        await db.SaveChangesAsync();
+        var owner = Controller(db, "student-a");
+        var first = (await owner.Compare() as ViewResult)?.Model as ShortlistComparisonPage;
+        Require(first is not null && first.Universities.Count == 20 && first.NextAfterId.HasValue, "First comparison page is incorrect.");
+        var next = (await owner.Compare(first!.NextAfterId) as ViewResult)?.Model as ShortlistComparisonPage;
+        Require(next is not null && next.Universities.Count == 5 && !next.NextAfterId.HasValue && next.Universities.All(x => x.Id > first.NextAfterId!.Value && x.Id != universities[25].Id), "Later comparison page omitted or leaked institutions.");
+        Require(await owner.Compare(0) is BadRequestResult, "Invalid comparison cursor was accepted.");
+        Require(typeof(StudentController).GetCustomAttributes(typeof(ResponseCacheAttribute), true).OfType<ResponseCacheAttribute>().Any(a => a.NoStore), "Student pages lack a no-store declaration.");
+    }
+}
 static async Task ComparisonIsOwnerScoped()
 {
     var (connection, db) = await Setup();
@@ -1093,11 +1216,11 @@ static async Task ComparisonIsOwnerScoped()
         db.UniversityShortlistEntries.Add(new UniversityShortlistEntry { UserId = "student-b", UniversityId = university.Id });
         await db.SaveChangesAsync();
         var result = await Controller(db, "student-a").Compare() as ViewResult;
-        Require(result?.Model is IReadOnlyList<University> items && items.Count == 0, "Another student's shortlist appeared in comparison.");
+        Require(result?.Model is ShortlistComparisonPage items && items.Universities.Count == 0, "Another student's shortlist appeared in comparison.");
         db.UniversityShortlistEntries.Add(new UniversityShortlistEntry { UserId = "student-a", UniversityId = university.Id });
         await db.SaveChangesAsync();
         result = await Controller(db, "student-a").Compare() as ViewResult;
-        Require(result?.Model is IReadOnlyList<University> mine && mine.Count == 1, "Own shortlist did not appear in comparison.");
+        Require(result?.Model is ShortlistComparisonPage mine && mine.Universities.Count == 1, "Own shortlist did not appear in comparison.");
     }
 }
 static ExperiencesController Experiences(ApplicationDbContext db, string id)
@@ -1582,13 +1705,19 @@ static async Task DashboardIsOwnerScoped()
         db.PlanningEntries.AddRange(
             new PlanningEntry { UserId = "student-a", Title = "Sample task", Category = PlanningCategory.Eligibility },
             new PlanningEntry { UserId = "student-b", Title = "Other task", Category = PlanningCategory.Eligibility });
+        db.PracticeAttempts.AddRange(new PracticeAttempt { UserId = "student-a", Label = "Synthetic practice", Percentage = 50 }, new PracticeAttempt { UserId = "student-b", Label = "Other practice", Percentage = 70 });
+        db.SopDrafts.AddRange(new SopDraft { UserId = "student-a", Title = "Fictional draft" }, new SopDraft { UserId = "student-b", Title = "Other fictional draft" });
+        db.Users.Add(new ApplicationUser { Id = "student-c", UserName = "c@example.invalid" });
+        db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor" });
+        db.BookingRequests.AddRange(new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = 2000000000, DurationMinutes = 30, Status = BookingStatus.Pending }, new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = 2000003600, DurationMinutes = 30, Status = BookingStatus.Completed }, new BookingRequest { StudentUserId = "student-c", TutorUserId = "student-b", StartUnixSeconds = 2000007200, DurationMinutes = 30, Status = BookingStatus.Pending });
         await db.SaveChangesAsync();
         var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "student-a"), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
         var controller = new DashboardController(db) { ControllerContext = new ControllerContext { HttpContext = context } };
         var result = await controller.Index() as ViewResult;
         var page = result?.Model as DashboardPage;
-        Require(page is not null && page.ShortlistedInstitutions == 1 && page.Applications == 0 && page.OpenPlanningItems == 1 && page.Documents == 0 && page.UnreadNotifications == 0, "Dashboard included another user's data or missed an owned record.");
+        Require(page is not null && page.ShortlistedInstitutions == 1 && page.Applications == 0 && page.OpenPlanningItems == 1 && page.Documents == 0 && page.UnreadNotifications == 0 && page.PracticeAttempts == 1 && page.SopDrafts == 1 && page.OpenBookings == 1, "Dashboard included another user's data or missed an owned record.");
         Require(Attribute.IsDefined(typeof(DashboardController), typeof(AuthorizeAttribute)), "Dashboard authorization declaration missing.");
+        Require(typeof(DashboardController).GetCustomAttributes(typeof(ResponseCacheAttribute), true).OfType<ResponseCacheAttribute>().Any(a => a.NoStore), "Dashboard no-store declaration missing.");
     }
 }
 
@@ -1772,11 +1901,12 @@ static async Task PlanningStarterChecklist()
     {
         var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "student-a"), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
         var controller = new PlanningController(db) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
-        Require(await controller.AddStarterChecklist(PlanningCategory.Eligibility) is BadRequestResult, "Unsupported checklist was accepted.");
+        Require(await controller.AddStarterChecklist((PlanningCategory)999) is BadRequestResult, "Unsupported checklist was accepted.");
         Require(await db.PlanningEntries.CountAsync() == 0, "Unsupported category created records.");
-        Require(await controller.AddStarterChecklist(PlanningCategory.SopReview) is RedirectToActionResult, "Checklist was not added.");
+        foreach (var category in Enum.GetValues<PlanningCategory>())
+            Require(await controller.AddStarterChecklist(category) is RedirectToActionResult, "Checklist was not added.");
         var entries = await db.PlanningEntries.AsNoTracking().ToListAsync();
-        Require(entries.Count == 3 && entries.All(x => x.UserId == "student-a" && x.Category == PlanningCategory.SopReview && x.Status == PlanningStatus.NotStarted), "Checklist was not scoped to its owner and category.");
+        Require(entries.Count == 15 && entries.All(x => x.UserId == "student-a" && x.Status == PlanningStatus.NotStarted) && Enum.GetValues<PlanningCategory>().All(category => entries.Count(x => x.Category == category) == 3), "Checklists were not scoped to their owner and categories.");
         Require(Attribute.IsDefined(typeof(PlanningController).GetMethod("AddStarterChecklist")!, typeof(ValidateAntiForgeryTokenAttribute)), "Antiforgery declaration missing.");
     }
 }

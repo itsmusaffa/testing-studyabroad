@@ -28,6 +28,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<SandboxPaymentIntent> SandboxPaymentIntents => Set<SandboxPaymentIntent>();
     public DbSet<SandboxValidationEvidence> SandboxValidationEvidence => Set<SandboxValidationEvidence>();
     public DbSet<BookingRequest> BookingRequests => Set<BookingRequest>();
+    public DbSet<BookingMessage> BookingMessages => Set<BookingMessage>();
     public DbSet<UserNotification> UserNotifications => Set<UserNotification>();
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -209,6 +210,14 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
                 t.HasCheckConstraint("CK_Booking_Duration", "[DurationMinutes] BETWEEN 1 AND 1440");
                 t.HasCheckConstraint("CK_Booking_DifferentUsers", "[StudentUserId] <> [TutorUserId]");
             });
+        });
+        builder.Entity<BookingMessage>(entity =>
+        {
+            entity.HasOne(x => x.Booking).WithMany().HasForeignKey(x => x.BookingRequestId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.Sender).WithMany().HasForeignKey(x => x.SenderUserId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(x => new { x.BookingRequestId, x.Id });
+            entity.HasIndex(x => new { x.SenderUserId, x.Id });
+            entity.ToTable(t => t.HasCheckConstraint("CK_BookingMessage_Body", "length(trim([Body])) BETWEEN 1 AND 2000"));
         });
         builder.Entity<UserNotification>(entity =>
         {

@@ -1,0 +1,10 @@
+@model OwnBookingMessagesPage
+@{ ViewData["Title"] = "Your sent session messages"; }
+<section class="page-heading"><div class="shell"><div class="eyebrow"><span></span> MESSAGE PRIVACY</div><h1>Your sent <em>session messages.</em></h1><p>Only your own messages appear here, including after a session closes. Use fictional data only.</p></div></section>
+<section class="shell section">
+@if (TempData["Notice"] is string notice) { <p role="status">@notice</p> }
+<nav aria-label="Sent session message pages">@if (Model.NextBeforeId.HasValue) { <a asp-action="MySent" asp-route-beforeId="@Model.NextBeforeId">Older sent messages</a> } @if (Model.BeforeId.HasValue) { <a asp-action="MySent">Latest sent messages</a> }</nav>
+@if (Model.Messages.Count == 0) { <p class="empty">No sent session messages on this page.</p> }
+@foreach (var message in Model.Messages) { <article class="detail-row"><div><h2>Your sent message</h2><p class="preserve-lines">@message.Body</p><details><summary>Delete this message</summary><p>This removes it for both participants, but not from notices, copies or backups.</p><form asp-action="Delete" method="post"><input type="hidden" name="id" value="@message.Id" />@if (Model.BeforeId.HasValue) { <input type="hidden" name="beforeId" value="@Model.BeforeId" /> }<label for="confirm-@message.Id"><input id="confirm-@message.Id" type="checkbox" name="confirm" value="true" required /> I want to delete this sent message.</label><button class="button small" type="submit">Delete message</button></form></details></div></article> }
+<p class="muted">Showing up to 100 messages per page. Deletion cannot remove copies or backups.</p>
+</section>

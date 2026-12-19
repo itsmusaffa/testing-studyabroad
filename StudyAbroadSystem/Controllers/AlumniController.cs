@@ -13,15 +13,21 @@ namespace StudyAbroadSystem.Controllers;
 public class AlumniController(ApplicationDbContext db) : Controller
 {
     private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
-    [HttpGet] public async Task<IActionResult> Index(string? q, int? beforeId = null)
+    [HttpGet] public async Task<IActionResult> Index(string? q, int? beforeId = null, string? afterProfileId = null)
     {
         var id = CurrentUserId;
         if (id is null) return Forbid();
-        if (!ModelState.IsValid || (beforeId.HasValue && beforeId.Value < 1)) return BadRequest();
+        if (!ModelState.IsValid || (beforeId.HasValue && beforeId.Value < 1) ||
+            (afterProfileId is not null && (string.IsNullOrWhiteSpace(afterProfileId) || afterProfileId.Length > 450))) return BadRequest();
         q = q?.Trim(); if (q?.Length > 100) q = q[..100];
         var query = db.AlumniProfiles.AsNoTracking().Where(x => x.IsDiscoverable && x.User.EmailConfirmed &&
             db.UserRoles.Any(ur => ur.UserId == x.UserId && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Alumni)));
         if (!string.IsNullOrWhiteSpace(q)) query = query.Where(x => x.DisplayName.Contains(q));
+        // Profile ID order is stable across name edits and is not a ranking.
+        if (afterProfileId is not null) query = query.Where(x => string.Compare(x.UserId, afterProfileId) > 0);
+        var profiles = await query.OrderBy(x => x.UserId).Take(101).ToListAsync();
+        var hasMoreProfiles = profiles.Count > 100;
+        if (hasMoreProfiles) profiles.RemoveAt(100);
         var requests = new List<ConnectRequest>();
         if (User.IsInRole(AppRoles.Student))
         {
@@ -31,8 +37,8 @@ public class AlumniController(ApplicationDbContext db) : Controller
         }
         var hasMore = requests.Count > 100;
         if (hasMore) requests.RemoveAt(100);
-        return View(new AlumniDirectoryPage { Query = q,
-            Profiles = await query.OrderBy(x => x.DisplayName).Take(100).ToListAsync(), MyRequests = requests,
+        return View(new AlumniDirectoryPage { Query = q, Profiles = profiles, MyRequests = requests,
+            AfterProfileId = afterProfileId, NextAfterProfileId = hasMoreProfiles ? profiles[^1].UserId : null,
             BeforeId = beforeId, NextBeforeId = hasMore ? requests[^1].Id : null });
     }
     [HttpGet, Authorize(Roles = AppRoles.Alumni)] public async Task<IActionResult> Profile()
