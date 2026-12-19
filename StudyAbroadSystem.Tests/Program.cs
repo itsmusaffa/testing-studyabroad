@@ -1112,7 +1112,10 @@ static async Task RetainedMessagesArePrivate()
         var olderText = olderDownload is null ? "" : System.Text.Encoding.UTF8.GetString(olderDownload.FileContents);
         Require(olderText.Contains("Fictional retained 0\n") && olderText.Contains("Fictional retained 1\n") && !olderText.Contains("Fictional retained 2\n"), "Retained export ignored the page cursor.");
         var outsiderDownload = await AsUser(db, "student-c").Download() as FileContentResult;
-        Require(outsiderDownload is not null && !System.Text.Encoding.UTF8.GetString(outsiderDownload.FileContents).Contains("Fictional retained"), "Outsider downloaded another sender's messages.");
+        Require(outsiderDownload is not null && System.Text.Encoding.UTF8.GetString(outsiderDownload.FileContents) == "Fictional retained sent messages — up to 100, newest first. User-authored content.\n\n", "Outsider downloaded another sender's messages.");
+        var otherDownload = await AsUser(db, "student-b").Download() as FileContentResult;
+        var otherText = otherDownload is null ? "" : System.Text.Encoding.UTF8.GetString(otherDownload.FileContents);
+        Require(otherText.Contains("Other participant's fictional text") && !otherText.Contains("Fictional retained 101\n"), "Other participant's export was not sender-scoped.");
         Require(await owner.Download(0) is BadRequestResult, "Invalid download cursor was accepted.");
         Require(await owner.Index(0) is BadRequestResult, "Invalid retained cursor was accepted.");
         Require(await owner.Delete(other.Id, true) is NotFoundResult, "One participant deleted another sender's retained message.");
