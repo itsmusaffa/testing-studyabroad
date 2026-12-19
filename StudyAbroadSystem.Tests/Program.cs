@@ -63,6 +63,7 @@ await Run("programme discovery combines search, destination and level filters", 
 await Run("planning edit enforces ownership and validates input", PlanningEditOwnership);
 await Run("percentage comparison validates user-supplied values", PercentageComparisonValidation);
 await Run("practice records are owner scoped and validated", PracticeRecordsAreOwnerScoped);
+await Run("fictional quiz checks complete valid answers without saving results", FictionalQuizIsGraded);
 await Run("starter checklist is limited to the authenticated owner and allowed categories", PlanningStarterChecklist);
 await Run("booking request actions preserve their route and request view", BookingRequestActionNames);
 await Run("fictional SOP drafts are owner scoped and reject stale edits", SopDraftOwnershipAndConcurrency);
@@ -518,6 +519,28 @@ static async Task SandboxQuotesAreScoped()
         await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Pending));
         Require(await owner.SandboxQuote(booking.Id) is NotFoundResult, "A pending booking received an estimate.");
     }
+}
+static Task FictionalQuizIsGraded()
+{
+    static FictionalQuizController AsStudent()
+    {
+        var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "fictional-student"), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+        return new FictionalQuizController { ControllerContext = new ControllerContext { HttpContext = context } };
+    }
+    var page = AsStudent().Index() as ViewResult;
+    Require(page?.Model is FictionalQuizPage q && q.Questions.Count == 5 && q.Feedback is null, "Quiz questions were not presented without results.");
+    Require(typeof(FictionalQuizQuestion).GetProperty("Correct") is null, "The question view model exposes an answer property.");
+    var invalid = AsStudent();
+    var missing = invalid.Check(new Dictionary<int, string> { [1] = "B" }) as ViewResult;
+    Require(missing?.Model is FictionalQuizPage incomplete && incomplete.Feedback is null && !invalid.ModelState.IsValid, "Incomplete answers were graded.");
+    var unknown = AsStudent();
+    Require(unknown.Check(new Dictionary<int, string> { [1] = "Z", [2] = "B", [3] = "A", [4] = "B", [5] = "B" }) is ViewResult && !unknown.ModelState.IsValid, "Invalid option was accepted.");
+    var answers = new Dictionary<int, string> { [1] = "B", [2] = "B", [3] = "A", [4] = "B", [5] = "A" };
+    var result = AsStudent().Check(answers) as ViewResult;
+    Require(result?.Model is FictionalQuizPage graded && graded.CorrectCount == 4 && graded.Feedback?.Count == 5 && !graded.Feedback[4].IsCorrect, "Quiz grading was incorrect.");
+    Require(typeof(FictionalQuizController).GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Quiz has no Student role requirement.");
+    Require(Attribute.IsDefined(typeof(FictionalQuizController).GetMethod("Check")!, typeof(ValidateAntiForgeryTokenAttribute)), "Quiz POST has no antiforgery attribute.");
+    return Task.CompletedTask;
 }
 static async Task SandboxPriceSnapshotsAreScoped()
 {
