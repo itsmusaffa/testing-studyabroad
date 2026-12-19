@@ -10,8 +10,13 @@ public class StudentProfileInput
     public string DisplayName { get; set; } = "";
     [StringLength(100)] public string? SubjectInterest { get; set; }
     public string? StudyLevel { get; set; }
+    public int? PreferredCountryId { get; set; }
     public int ExpectedRevision { get; set; }
+    // Server-loaded options, never persisted from client binding.
+    [Microsoft.AspNetCore.Mvc.ModelBinding.BindNever]
+    public IReadOnlyList<StudentCountryOption> Countries { get; set; } = Array.Empty<StudentCountryOption>();
 }
+public sealed record StudentCountryOption(int Id, string Name);
 
 public class ShortlistComparisonPage
 {

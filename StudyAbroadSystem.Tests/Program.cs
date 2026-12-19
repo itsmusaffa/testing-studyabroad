@@ -142,10 +142,11 @@ static async Task StudentProfileRevision()
     await using (connection) await using (db)
     {
         var owner = Controller(db, "student-a");
-        Require(await owner.Profile(new StudentProfileInput { DisplayName = " Sample ", SubjectInterest = " Fictional science ", StudyLevel = "Masters" }) is RedirectToActionResult, "Profile creation failed.");
+        var countryId = await db.Countries.Select(x => x.Id).SingleAsync();
+        Require(await owner.Profile(new StudentProfileInput { DisplayName = " Sample ", SubjectInterest = " Fictional science ", StudyLevel = "Masters", PreferredCountryId = countryId }) is RedirectToActionResult, "Profile creation failed.");
         db.ChangeTracker.Clear();
         var created = await db.StudentProfiles.AsNoTracking().SingleAsync();
-        Require(created.UserId == "student-a" && created.Revision == 1 && created.SubjectInterest == "Fictional science" && created.StudyLevel == "Masters", "Fictional profile values were incorrect.");
+        Require(created.UserId == "student-a" && created.Revision == 1 && created.SubjectInterest == "Fictional science" && created.StudyLevel == "Masters" && created.PreferredCountryId == countryId, "Fictional profile values were incorrect.");
         var duplicate = Controller(db, "student-a");
         Require(await duplicate.Profile(new StudentProfileInput { DisplayName = "Duplicate" }) is ViewResult && !duplicate.ModelState.IsValid, "Concurrent first save overwrote an existing profile.");
         var update = Controller(db, "student-a");
@@ -153,9 +154,10 @@ static async Task StudentProfileRevision()
         var stale = Controller(db, "student-a");
         Require(await stale.Profile(new StudentProfileInput { DisplayName = "Stale", ExpectedRevision = 1 }) is ViewResult && !stale.ModelState.IsValid, "Stale profile update was accepted.");
         var invalid = Controller(db, "student-b");
-        Require(await invalid.Profile(new StudentProfileInput { DisplayName = "Other", StudyLevel = "Invented" }) is ViewResult && !invalid.ModelState.IsValid, "Invalid level was accepted.");
+        var invalidView = await invalid.Profile(new StudentProfileInput { DisplayName = "Other", StudyLevel = "Invented", PreferredCountryId = int.MaxValue }) as ViewResult;
+        Require(invalidView?.Model is StudentProfileInput { Countries.Count: 1 } && !invalid.ModelState.IsValid && invalid.ModelState.ContainsKey(nameof(StudentProfileInput.PreferredCountryId)), "Invalid values were accepted or country choices were lost.");
         var current = await db.StudentProfiles.AsNoTracking().SingleAsync();
-        Require(current.UserId == "student-a" && current.DisplayName == "Updated" && current.StudyLevel == "Doctoral" && current.SubjectInterest is null && current.Revision == 2, "A stale or foreign action changed the profile.");
+        Require(current.UserId == "student-a" && current.DisplayName == "Updated" && current.StudyLevel == "Doctoral" && current.SubjectInterest is null && current.PreferredCountryId is null && current.Revision == 2, "A stale or foreign action changed the profile.");
         Require(await Controller(db, "student-b").Profile() is ViewResult { Model: StudentProfileInput { ExpectedRevision: 0, DisplayName: "" } }, "Another student's profile was returned.");
     }
 }

@@ -10,11 +10,14 @@ for name in names:
     assert match, name
     constraints.append('CONSTRAINT "' + name + '" CHECK (' + match.group(1) + ')')
 with sqlite3.connect(':memory:') as db:
-    db.execute('CREATE TABLE StudentProfiles (UserId TEXT PRIMARY KEY, DisplayName TEXT NOT NULL, SubjectInterest TEXT, StudyLevel TEXT, Revision INTEGER NOT NULL, ' + ', '.join(constraints) + ')')
-    db.execute('INSERT INTO StudentProfiles VALUES (?, ?, ?, ?, ?)', ('a', 'Fictional student', None, None, 1))
-    for row in [('b', ' ', None, None, 1), ('b', 'Fictional', ' ', None, 1), ('b', 'Fictional', None, 'Invented', 1), ('b', 'Fictional', None, None, 0)]:
+    db.execute('PRAGMA foreign_keys = ON')
+    db.execute('CREATE TABLE Countries (Id INTEGER PRIMARY KEY)')
+    db.execute('INSERT INTO Countries VALUES (1)')
+    db.execute('CREATE TABLE StudentProfiles (UserId TEXT PRIMARY KEY, DisplayName TEXT NOT NULL, SubjectInterest TEXT, StudyLevel TEXT, Revision INTEGER NOT NULL, PreferredCountryId INTEGER REFERENCES Countries(Id) ON DELETE RESTRICT, ' + ', '.join(constraints) + ')')
+    db.execute('INSERT INTO StudentProfiles VALUES (?, ?, ?, ?, ?, ?)', ('a', 'Fictional student', None, None, 1, 1))
+    for row in [('b', ' ', None, None, 1, None), ('b', 'Fictional', ' ', None, 1, None), ('b', 'Fictional', None, 'Invented', 1, None), ('b', 'Fictional', None, None, 0, None), ('b', 'Fictional', None, None, 1, 999)]:
         try:
-            db.execute('INSERT INTO StudentProfiles VALUES (?, ?, ?, ?, ?)', row)
+            db.execute('INSERT INTO StudentProfiles VALUES (?, ?, ?, ?, ?, ?)', row)
         except sqlite3.IntegrityError:
             pass
         else:

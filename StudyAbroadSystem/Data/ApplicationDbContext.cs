@@ -37,6 +37,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         {
             entity.HasKey(x => x.UserId);
             entity.HasOne(x => x.User).WithOne().HasForeignKey<StudentProfile>(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.PreferredCountry).WithMany().HasForeignKey(x => x.PreferredCountryId).OnDelete(DeleteBehavior.Restrict);
             entity.ToTable(t =>
             {
                 t.HasCheckConstraint("CK_StudentProfiles_DisplayName", "length(trim([DisplayName])) BETWEEN 1 AND 100");

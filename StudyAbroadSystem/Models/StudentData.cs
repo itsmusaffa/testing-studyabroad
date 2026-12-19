@@ -13,6 +13,8 @@ public class StudentProfile
     public string DisplayName { get; set; } = "";
     [MaxLength(100)] public string? SubjectInterest { get; set; }
     [MaxLength(20)] public string? StudyLevel { get; set; }
+    public int? PreferredCountryId { get; set; }
+    public Country? PreferredCountry { get; set; }
     public int Revision { get; set; } = 1;
 }
 
