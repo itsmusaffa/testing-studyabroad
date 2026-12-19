@@ -59,4 +59,6 @@ public class ConversationPage
     public int ConnectionId { get; init; }
     public string CurrentUserId { get; init; } = "";
     public IReadOnlyList<ConnectionMessage> Messages { get; init; } = Array.Empty<ConnectionMessage>();
+    public long? OlderBeforeId { get; init; }
+    public bool IsOlderPage { get; init; }
 }

@@ -9,21 +9,28 @@ namespace StudyAbroadSystem.Controllers;
 
 // Conversations are limited to the two participants of a currently accepted connection.
 [Authorize(Roles = AppRoles.Student + "," + AppRoles.Alumni)]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public class MessagesController(ApplicationDbContext db) : Controller
 {
     private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
-    [HttpGet] public async Task<IActionResult> Thread(int id)
+    [HttpGet] public async Task<IActionResult> Thread(int id, long? beforeId = null)
     {
         var userId = CurrentUserId; if (userId is null) return Forbid();
+        if (!ModelState.IsValid || id < 1 || (beforeId.HasValue && beforeId.Value < 1)) return BadRequest();
         var student = User.IsInRole(AppRoles.Student); var alumni = User.IsInRole(AppRoles.Alumni);
         var permitted = await db.ConnectRequests.AsNoTracking().AnyAsync(x => x.Id == id && x.Status == ConnectStatus.Accepted && ((student && x.StudentUserId == userId) || (alumni && x.AlumniUserId == userId)));
         if (!permitted) return NotFound();
-        // Only the latest 200 messages are loaded. Earlier messages are retained, not deleted.
-        var messages = await db.ConnectionMessages.AsNoTracking()
-            .Where(x => x.ConnectRequestId == id && x.Connection.Status == ConnectStatus.Accepted && ((student && x.Connection.StudentUserId == userId) || (alumni && x.Connection.AlumniUserId == userId)))
-            .OrderByDescending(x => x.Id).Take(200).ToListAsync();
+        // Keyset pagination keeps new messages from shifting older pages; every query
+        // independently rechecks the connection, participant and accepted state.
+        var query = db.ConnectionMessages.AsNoTracking()
+            .Where(x => x.ConnectRequestId == id && x.Connection.Status == ConnectStatus.Accepted && ((student && x.Connection.StudentUserId == userId) || (alumni && x.Connection.AlumniUserId == userId)));
+        if (beforeId.HasValue) query = query.Where(x => x.Id < beforeId.Value);
+        var messages = await query.OrderByDescending(x => x.Id).Take(201).ToListAsync();
+        var hasOlder = messages.Count > 200;
+        if (hasOlder) messages.RemoveAt(200);
         messages.Reverse();
-        return View(new ConversationPage { ConnectionId = id, CurrentUserId = userId, Messages = messages });
+        return View(new ConversationPage { ConnectionId = id, CurrentUserId = userId, Messages = messages,
+            OlderBeforeId = hasOlder ? messages[0].Id : null, IsOlderPage = beforeId.HasValue });
     }
     [HttpPost, ValidateAntiForgeryToken] public async Task<IActionResult> Send(MessageInput input)
     {
