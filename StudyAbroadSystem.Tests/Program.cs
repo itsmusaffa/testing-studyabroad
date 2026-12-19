@@ -37,6 +37,7 @@ await Run("hidden alumni profiles do not appear in the directory", HiddenAlumniA
 await Run("admin role grant is restricted and audited", AdminGrantIsAudited);
 await Run("sandbox tutor rate decisions require eligible tutor and current version", TutorRateApproval);
 await Run("fictional sandbox estimates use current approved rates and booking ownership", SandboxQuotesAreScoped);
+await Run("sandbox validation rejects untrusted or inconsistent provider responses", SandboxValidationIsFailClosed);
 await Run("local FAQ returns no invented answer for unknown search", FaqUnknownReturnsEmpty);
 await Run("booking state changes require the owning tutor", BookingOwnerAndState);
 await Run("overlapping tutor bookings cannot both be accepted", BookingRejectsOverlap);
@@ -473,6 +474,37 @@ static async Task SandboxQuotesAreScoped()
         await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Pending));
         Require(await owner.SandboxQuote(booking.Id) is NotFoundResult, "A pending booking received an estimate.");
     }
+}
+static async Task SandboxValidationIsFailClosed()
+{
+    const string ok = "{\"status\":\"VALID\",\"tran_id\":\"SYNTHETIC-TXN\",\"val_id\":\"SYNTHETIC-VAL\",\"currency_type\":\"BDT\",\"currency_amount\":\"12.34\",\"currency\":\"BDT\",\"amount\":\"12.34\",\"risk_level\":\"0\"}";
+    var handler = new SyntheticValidationHandler { Body = ok };
+    using var validator = new SandboxOrderValidator(handler);
+    async Task<SandboxValidationResult> Validate() => await validator.ValidateAsync("synthetic-store", "synthetic-secret", "SYNTHETIC-VAL", "SYNTHETIC-TXN", 1234);
+    Require(await Validate() == SandboxValidationResult.Matches, "Valid synthetic response did not match.");
+    Require(handler.LastHost == "sandbox.sslcommerz.com" && handler.LastPath == "/validator/api/validationserverAPI.php", "Validation did not use the fixed sandbox endpoint.");
+    handler.Body = ok.Replace("VALID\"", "VALIDATED\"");
+    Require(await Validate() == SandboxValidationResult.Matches, "Repeated validation response was rejected.");
+    handler.Body = ok.Replace("SYNTHETIC-TXN", "OTHER-TXN");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Different transaction matched.");
+    handler.Body = ok.Replace("SYNTHETIC-VAL", "OTHER-VAL");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Different validation ID matched.");
+    handler.Body = ok.Replace("12.34", "12.35");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Different amount matched.");
+    handler.Body = ok.Replace("BDT", "USD");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Different currency matched.");
+    handler.Body = ok.Replace("\"risk_level\":\"0\"", "\"risk_level\":\"1\"");
+    Require(await Validate() == SandboxValidationResult.Review, "Risk flag was ignored.");
+    handler.Body = ok.Replace("\"status\":\"VALID\"", "\"status\":\"VALID\",\"status\":\"VALID\"");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Duplicate JSON field was accepted.");
+    handler.Body = "not json";
+    Require(await Validate() == SandboxValidationResult.Rejected, "Malformed JSON was accepted.");
+    handler.Body = new string('x', 65537);
+    Require(await Validate() == SandboxValidationResult.Unavailable, "Oversized response was accepted.");
+    handler.Body = ok; handler.StatusCode = System.Net.HttpStatusCode.Redirect;
+    Require(await Validate() == SandboxValidationResult.Unavailable, "Redirect was accepted.");
+    var calls = handler.Calls;
+    Require(await validator.ValidateAsync("synthetic-store", "synthetic-secret", "../invalid", "SYNTHETIC-TXN", 1234) == SandboxValidationResult.Rejected && handler.Calls == calls, "Invalid ID caused a request.");
 }
 static Task FaqUnknownReturnsEmpty()
 {
@@ -1163,4 +1195,21 @@ sealed class MemoryTempDataProvider : ITempDataProvider
 {
     public IDictionary<string, object> LoadTempData(HttpContext context) => new Dictionary<string, object>();
     public void SaveTempData(HttpContext context, IDictionary<string, object> values) { }
+}
+
+// A synthetic in-memory handler: no provider or network is contacted.
+sealed class SyntheticValidationHandler : HttpMessageHandler
+{
+    public string Body { get; set; } = "";
+    public System.Net.HttpStatusCode StatusCode { get; set; } = System.Net.HttpStatusCode.OK;
+    public string? LastHost { get; private set; }
+    public string? LastPath { get; private set; }
+    public int Calls { get; private set; }
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Calls++;
+        LastHost = request.RequestUri?.Host;
+        LastPath = request.RequestUri?.AbsolutePath;
+        return Task.FromResult(new HttpResponseMessage(StatusCode) { Content = new StringContent(Body) });
+    }
 }
