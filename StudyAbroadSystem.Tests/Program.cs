@@ -87,6 +87,7 @@ await Run("percentage comparison validates user-supplied values", PercentageComp
 await Run("practice records are owner scoped and validated", PracticeRecordsAreOwnerScoped);
 await Run("practice history pages keep older records owner scoped", PracticeHistoryPagination);
 await Run("fictional quiz checks complete valid answers without saving results", FictionalQuizIsGraded);
+await Run("fictional language quiz validates and grades without saving results", FictionalLanguageQuizIsGraded);
 await Run("starter checklist is limited to the authenticated owner and allowed categories", PlanningStarterChecklist);
 await Run("booking request actions preserve their route and request view", BookingRequestActionNames);
 await Run("fictional SOP drafts are owner scoped and reject stale edits", SopDraftOwnershipAndConcurrency);
@@ -706,6 +707,26 @@ static async Task SandboxQuotesAreScoped()
         await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Pending));
         Require(await owner.SandboxQuote(booking.Id) is NotFoundResult, "A pending booking received an estimate.");
     }
+}
+static Task FictionalLanguageQuizIsGraded()
+{
+    static FictionalLanguageQuizController AsStudent()
+    {
+        var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "student-a"), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+        return new FictionalLanguageQuizController { ControllerContext = new ControllerContext { HttpContext = context } };
+    }
+    var controller = AsStudent();
+    Require(controller.Index() is ViewResult { Model: FictionalQuizPage { Feedback: null } page } && page.Questions.Count == 5, "Language questions were not presented.");
+    var incomplete = controller.Check(new Dictionary<int, string> { [1] = "A" }) as ViewResult;
+    Require(incomplete?.Model is FictionalQuizPage { Feedback: null } && !controller.ModelState.IsValid, "Incomplete language answers were accepted.");
+    var valid = AsStudent();
+    var answers = new Dictionary<int, string> { [1] = "A", [2] = "B", [3] = "C", [4] = "A", [5] = "B" };
+    var result = valid.Check(answers) as ViewResult;
+    Require(result?.Model is FictionalQuizPage { CorrectCount: 5 } graded && graded.Feedback?.Count == 5, "Language grading was incorrect.");
+    answers[5] = "invalid";
+    Require(!FictionalLanguageQuiz.AreValid(answers), "Invalid answer was accepted.");
+    Require(Attribute.IsDefined(typeof(FictionalLanguageQuizController).GetMethod("Check")!, typeof(ValidateAntiForgeryTokenAttribute)), "Language quiz antiforgery declaration missing.");
+    return Task.CompletedTask;
 }
 static Task FictionalQuizIsGraded()
 {
@@ -1880,11 +1901,12 @@ static async Task PlanningStarterChecklist()
     {
         var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "student-a"), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
         var controller = new PlanningController(db) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
-        Require(await controller.AddStarterChecklist(PlanningCategory.Eligibility) is BadRequestResult, "Unsupported checklist was accepted.");
+        Require(await controller.AddStarterChecklist((PlanningCategory)999) is BadRequestResult, "Unsupported checklist was accepted.");
         Require(await db.PlanningEntries.CountAsync() == 0, "Unsupported category created records.");
-        Require(await controller.AddStarterChecklist(PlanningCategory.SopReview) is RedirectToActionResult, "Checklist was not added.");
+        foreach (var category in Enum.GetValues<PlanningCategory>())
+            Require(await controller.AddStarterChecklist(category) is RedirectToActionResult, "Checklist was not added.");
         var entries = await db.PlanningEntries.AsNoTracking().ToListAsync();
-        Require(entries.Count == 3 && entries.All(x => x.UserId == "student-a" && x.Category == PlanningCategory.SopReview && x.Status == PlanningStatus.NotStarted), "Checklist was not scoped to its owner and category.");
+        Require(entries.Count == 15 && entries.All(x => x.UserId == "student-a" && x.Status == PlanningStatus.NotStarted) && Enum.GetValues<PlanningCategory>().All(category => entries.Count(x => x.Category == category) == 3), "Checklists were not scoped to their owner and categories.");
         Require(Attribute.IsDefined(typeof(PlanningController).GetMethod("AddStarterChecklist")!, typeof(ValidateAntiForgeryTokenAttribute)), "Antiforgery declaration missing.");
     }
 }

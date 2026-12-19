@@ -1,0 +1,30 @@
+@model FictionalQuizPage
+@{ ViewData["Title"] = "Fictional language practice"; }
+<section class="page-heading"><div class="shell"><div class="eyebrow"><span></span> FICTIONAL PRACTICE</div><h1>Try a short <em>exercise.</em></h1><p>Five original English-language examples for practice only. This is not an official language test, admission assessment or predicted score. No answers or results are saved.</p></div></section>
+<section class="shell section">
+    @if (Model.Feedback is not null)
+    {
+        <section aria-labelledby="practice-result"><h2 id="practice-result">Practice result: @Model.CorrectCount of @Model.Questions.Count correct</h2>
+        <p>This result has no official meaning and is not saved.</p>
+        <ol>@foreach (var item in Model.Feedback) { <li><strong>@(item.IsCorrect ? "Correct" : "Not correct"):</strong> @item.Explanation</li> }</ol>
+        <p><a asp-action="Index">Try again</a> · <a asp-controller="Practice" asp-action="Index">Return to practice tracker</a></p></section>
+    }
+    else
+    {
+        <form asp-action="Check" method="post">
+            <div asp-validation-summary="All" class="validation" role="alert"></div>
+            @foreach (var question in Model.Questions)
+            {
+                <fieldset><legend>@question.Id. @question.Prompt</legend>
+                @foreach (var option in question.Options)
+                {
+                    var selected = Model.Answers.TryGetValue(question.Id, out var answer) && answer == option.Key;
+                    <div><input type="radio" id="quiz-@question.Id-@option.Key" name="answers[@question.Id]" value="@option.Key" checked="@selected" required /><label for="quiz-@question.Id-@option.Key">@option.Label</label></div>
+                }
+                </fieldset>
+            }
+            <button class="button" type="submit">Check practice answers</button>
+        </form>
+        <p><a asp-controller="Practice" asp-action="Index">Return to practice tracker</a></p>
+    }
+</section>
