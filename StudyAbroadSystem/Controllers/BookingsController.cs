@@ -48,10 +48,20 @@ public class BookingsController(ApplicationDbContext db) : Controller
         await db.SaveChangesAsync(); await transaction.CommitAsync();
         TempData["Notice"] = "Your request is pending tutor review. No payment was taken."; return RedirectToAction(nameof(MyRequests));
     }
-    [HttpGet, Authorize(Roles = AppRoles.Student)] public async Task<IActionResult> MyRequests()
+    [HttpGet, Authorize(Roles = AppRoles.Student)] public async Task<IActionResult> MyRequests(int? beforeId = null)
     {
         var id = CurrentUserId; if (id is null) return Forbid();
-        return View(await db.BookingRequests.AsNoTracking().Where(x => x.StudentUserId == id).Include(x => x.Tutor).OrderByDescending(x => x.Id).Take(100).ToListAsync());
+        if (!ModelState.IsValid || (beforeId.HasValue && beforeId.Value < 1)) return BadRequest();
+        var query = db.BookingRequests.AsNoTracking().Where(x => x.StudentUserId == id);
+        if (beforeId.HasValue) query = query.Where(x => x.Id < beforeId.Value);
+        var requests = await query.Include(x => x.Tutor).OrderByDescending(x => x.Id).Take(101).ToListAsync();
+        return View(BookingPage(requests, beforeId));
+    }
+    private static BookingHistoryPage BookingPage(List<BookingRequest> requests, int? beforeId)
+    {
+        var hasMore = requests.Count > 100;
+        if (hasMore) requests.RemoveAt(100);
+        return new BookingHistoryPage { Requests = requests, BeforeId = beforeId, NextBeforeId = hasMore ? requests[^1].Id : null };
     }
     [HttpGet, Authorize(Roles = AppRoles.Student)] public async Task<IActionResult> SandboxQuote(int id)
     {
@@ -70,10 +80,14 @@ public class BookingsController(ApplicationDbContext db) : Controller
             DurationMinutes = booking.DurationMinutes, HourlyRateBdt = rate,
             TotalPaisa = rate.HasValue ? SandboxQuoteCalculator.TotalPaisa(rate.Value, booking.DurationMinutes) : null });
     }
-    [HttpGet, Authorize(Roles = AppRoles.Tutor)] public async Task<IActionResult> Inbox()
+    [HttpGet, Authorize(Roles = AppRoles.Tutor)] public async Task<IActionResult> Inbox(int? beforeId = null)
     {
         var id = CurrentUserId; if (id is null) return Forbid();
-        return View(await db.BookingRequests.AsNoTracking().Where(x => x.TutorUserId == id).OrderByDescending(x => x.Id).Take(100).ToListAsync());
+        if (!ModelState.IsValid || (beforeId.HasValue && beforeId.Value < 1)) return BadRequest();
+        var query = db.BookingRequests.AsNoTracking().Where(x => x.TutorUserId == id);
+        if (beforeId.HasValue) query = query.Where(x => x.Id < beforeId.Value);
+        var requests = await query.OrderByDescending(x => x.Id).Take(101).ToListAsync();
+        return View(BookingPage(requests, beforeId));
     }
     [HttpPost, Authorize(Roles = AppRoles.Tutor), ValidateAntiForgeryToken] public async Task<IActionResult> Respond(int id, BookingStatus decision, long expectedStartUnixSeconds, int expectedDurationMinutes)
     {

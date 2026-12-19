@@ -46,6 +46,7 @@ await Run("sandbox snapshots and inert intents enforce ownership and repeat hand
 await Run("sandbox session client rejects unsafe redirects and ambiguous responses", SandboxSessionIsFailClosed);
 await Run("local FAQ returns no invented answer for unknown search", FaqUnknownReturnsEmpty);
 await Run("booking state changes require the owning tutor", BookingOwnerAndState);
+await Run("student and tutor booking history pages are scoped", BookingHistoryPagination);
 await Run("booking requests require current confirmed tutor eligibility", BookingRequiresEligibleTutor);
 await Run("overlapping tutor bookings cannot both be accepted", BookingRejectsOverlap);
 await Run("student rescheduling releases acceptance and awaits review", BookingRescheduleResetsStatus);
@@ -773,6 +774,37 @@ static async Task BookingRequiresEligibleTutor()
         await db.UserRoles.Where(x => x.UserId == "student-b" && x.RoleId == "booking-tutor-role").ExecuteDeleteAsync();
         Require(await Bookings(db, "student-a", AppRoles.Student).RequestSession(input) is NotFoundResult, "Removed tutor role accepted another booking.");
         Require(await db.BookingRequests.CountAsync() == 1 && await db.UserNotifications.CountAsync() == 1, "Ineligible booking or notification was created.");
+    }
+}
+static async Task BookingHistoryPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.Users.Add(new ApplicationUser { Id = "student-c", UserName = "c@example.invalid" });
+        db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor" });
+        await db.SaveChangesAsync();
+        var future = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 86400;
+        for (var i = 0; i < 105; i++) db.BookingRequests.Add(new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = future + i * 3600, DurationMinutes = 30 });
+        db.BookingRequests.Add(new BookingRequest { StudentUserId = "student-c", TutorUserId = "student-b", StartUnixSeconds = future, DurationMinutes = 30 });
+        await db.SaveChangesAsync();
+        var student = Bookings(db, "student-a", AppRoles.Student);
+        var first = (await student.MyRequests() as ViewResult)?.Model as BookingHistoryPage;
+        Require(first is not null && first.Requests.Count == 100 && first.NextBeforeId.HasValue && first.Requests.All(x => x.StudentUserId == "student-a" && x.Tutor is not null), "Student page was incorrect or leaked bookings.");
+        var cursor = first!.NextBeforeId!.Value;
+        var firstIds = first.Requests.Select(x => x.Id).ToHashSet();
+        db.BookingRequests.Add(new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = future, DurationMinutes = 30 });
+        await db.SaveChangesAsync();
+        var older = (await student.MyRequests(cursor) as ViewResult)?.Model as BookingHistoryPage;
+        Require(older is not null && older.Requests.Count == 5 && !older.NextBeforeId.HasValue && older.Requests.All(x => x.StudentUserId == "student-a" && x.Id < cursor && !firstIds.Contains(x.Id)), "Older student page was incorrect.");
+        var tutor = Bookings(db, "student-b", AppRoles.Tutor);
+        var tutorFirst = (await tutor.Inbox() as ViewResult)?.Model as BookingHistoryPage;
+        Require(tutorFirst is not null && tutorFirst.Requests.Count == 100 && tutorFirst.NextBeforeId.HasValue && tutorFirst.Requests.All(x => x.TutorUserId == "student-b"), "Tutor page was incorrect.");
+        var tutorOlder = (await tutor.Inbox(tutorFirst!.NextBeforeId) as ViewResult)?.Model as BookingHistoryPage;
+        Require(tutorOlder is not null && tutorOlder.Requests.Count == 7 && tutorOlder.Requests.All(x => x.TutorUserId == "student-b"), "Older tutor page was incorrect.");
+        var outsider = (await Bookings(db, "student-c", AppRoles.Tutor).Inbox() as ViewResult)?.Model as BookingHistoryPage;
+        Require(outsider is not null && outsider.Requests.Count == 0, "Another tutor saw booking history.");
+        Require(await student.MyRequests(0) is BadRequestResult && await tutor.Inbox(0) is BadRequestResult, "Invalid booking cursor was accepted.");
     }
 }
 static async Task BookingOwnerAndState()
