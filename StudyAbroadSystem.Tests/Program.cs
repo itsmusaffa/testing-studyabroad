@@ -32,6 +32,8 @@ await Run("planning rejects invalid categories and progress", PlanningRejectsInv
 await Run("Identity confirmation, student role and reset token replay", IdentityConfirmationAndReplay);
 await Run("application tracker enforces owner isolation", ApplicationOwnerIsolation);
 await Run("application tracker refuses stale and invalid status changes", ApplicationStatusValidation);
+await Run("planning status and confirmed deletion reject stale or foreign records", PlanningMaintenance);
+await Run("application description and confirmed deletion reject stale or foreign records", ApplicationMaintenance);
 await Run("alumni connection is owner-scoped and state-checked", AlumniConnectionState);
 await Run("hidden alumni profiles do not appear in the directory", HiddenAlumniAreNotDiscoverable);
 await Run("admin role grant is restricted and audited", AdminGrantIsAudited);
@@ -257,7 +259,7 @@ static async Task PlanningRecordRejectsOtherUser()
     {
         var item = new PlanningEntry { UserId = "student-b", Title = "Sample reminder", Category = PlanningCategory.Document };
         db.PlanningEntries.Add(item); await db.SaveChangesAsync();
-        var result = await Planning(db, "student-a").SetStatus(item.Id, PlanningStatus.Complete);
+        var result = await Planning(db, "student-a").SetStatus(item.Id, PlanningStatus.Complete, item.UpdatedAtUtc);
         Require(result is NotFoundResult && item.Status == PlanningStatus.NotStarted, "Another user's status was changed or disclosed.");
     }
 }
@@ -269,7 +271,7 @@ static async Task PlanningRejectsInvalidValues()
         var controller = Planning(db, "student-a");
         var result = await controller.Create(new PlanningInput { Title = "Sample", Category = (PlanningCategory)999 });
         Require(result is ViewResult && await db.PlanningEntries.CountAsync() == 0, "Invalid category was accepted.");
-        Require(await Planning(db, "student-a").SetStatus(1, (PlanningStatus)999) is BadRequestResult, "Invalid status was accepted.");
+        Require(await Planning(db, "student-a").SetStatus(1, (PlanningStatus)999, DateTimeOffset.UtcNow) is BadRequestResult, "Invalid status was accepted.");
     }
 }
 static async Task IdentityConfirmationAndReplay()
@@ -321,7 +323,7 @@ static async Task ApplicationOwnerIsolation()
         db.ApplicationRecords.Add(record); await db.SaveChangesAsync();
         var page = await Applications(db, "student-a").Index() as ViewResult;
         Require(page?.Model is ApplicationPage data && data.Entries.Count == 0, "Another user's application was visible.");
-        var result = await Applications(db, "student-a").SetStatus(record.Id, ReportedApplicationStatus.Planning, ReportedApplicationStatus.Submitted);
+        var result = await Applications(db, "student-a").SetStatus(record.Id, ReportedApplicationStatus.Planning, ReportedApplicationStatus.Submitted, record.UpdatedAtUtc);
         Require(result is NotFoundResult, "Another user's application was updated or disclosed.");
         Require((await db.ApplicationRecords.AsNoTracking().SingleAsync()).Status == ReportedApplicationStatus.Planning, "Another user's status changed.");
     }
@@ -335,10 +337,50 @@ static async Task ApplicationStatusValidation()
         var record = new ApplicationRecord { UserId = "student-a", UniversityId = university.Id, ProgrammeDescription = "Fictional programme" };
         db.ApplicationRecords.Add(record); await db.SaveChangesAsync();
         var controller = Applications(db, "student-a");
-        Require(await controller.SetStatus(record.Id, ReportedApplicationStatus.Planning, (ReportedApplicationStatus)999) is BadRequestResult, "Invalid status was accepted.");
-        await controller.SetStatus(record.Id, ReportedApplicationStatus.Planning, ReportedApplicationStatus.Submitted);
-        await controller.SetStatus(record.Id, ReportedApplicationStatus.Planning, ReportedApplicationStatus.Withdrawn);
+        Require(await controller.SetStatus(record.Id, ReportedApplicationStatus.Planning, (ReportedApplicationStatus)999, record.UpdatedAtUtc) is BadRequestResult, "Invalid status was accepted.");
+        await controller.SetStatus(record.Id, ReportedApplicationStatus.Planning, ReportedApplicationStatus.Submitted, record.UpdatedAtUtc);
+        await controller.SetStatus(record.Id, ReportedApplicationStatus.Planning, ReportedApplicationStatus.Withdrawn, record.UpdatedAtUtc);
         Require((await db.ApplicationRecords.AsNoTracking().SingleAsync()).Status == ReportedApplicationStatus.Submitted, "A stale status change overwrote a newer update.");
+    }
+}
+static async Task PlanningMaintenance()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var item = new PlanningEntry { UserId = "student-a", Title = "Fictional reminder", Category = PlanningCategory.Application };
+        db.PlanningEntries.Add(item); await db.SaveChangesAsync();
+        var owner = Planning(db, "student-a");
+        Require(await owner.Delete(item.Id, item.UpdatedAtUtc, false) is BadRequestResult, "Reminder deletion did not require confirmation.");
+        Require(await Planning(db, "student-b").Delete(item.Id, item.UpdatedAtUtc, true) is NotFoundResult, "Another user could delete a reminder.");
+        Require(await owner.SetStatus(item.Id, PlanningStatus.InProgress, item.UpdatedAtUtc) is RedirectToActionResult, "Owner could not set status.");
+        await owner.SetStatus(item.Id, PlanningStatus.Complete, item.UpdatedAtUtc);
+        await owner.Delete(item.Id, item.UpdatedAtUtc, true);
+        var current = await db.PlanningEntries.AsNoTracking().SingleAsync();
+        Require(current.Status == PlanningStatus.InProgress, "Stale status or delete changed reminder.");
+        Require(await owner.Delete(item.Id, current.UpdatedAtUtc, true) is RedirectToActionResult, "Owner could not delete current reminder.");
+        Require(!await db.PlanningEntries.AsNoTracking().AnyAsync(), "Confirmed reminder deletion failed.");
+    }
+}
+static async Task ApplicationMaintenance()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var university = await db.Universities.SingleAsync();
+        var item = new ApplicationRecord { UserId = "student-a", UniversityId = university.Id, ProgrammeDescription = "Fictional programme" };
+        db.ApplicationRecords.Add(item); await db.SaveChangesAsync();
+        var owner = Applications(db, "student-a");
+        Require(await owner.Delete(item.Id, item.UpdatedAtUtc, false) is BadRequestResult, "Application deletion did not require confirmation.");
+        Require(await Applications(db, "student-b").UpdateDescription(item.Id, "Other", item.UpdatedAtUtc) is NotFoundResult, "Another user could edit a record.");
+        Require(await Applications(db, "student-b").Delete(item.Id, item.UpdatedAtUtc, true) is NotFoundResult, "Another user could delete a record.");
+        Require(await owner.UpdateDescription(item.Id, "Updated fictional programme", item.UpdatedAtUtc) is RedirectToActionResult, "Owner could not edit a record.");
+        await owner.SetStatus(item.Id, ReportedApplicationStatus.Planning, ReportedApplicationStatus.Submitted, item.UpdatedAtUtc);
+        await owner.Delete(item.Id, item.UpdatedAtUtc, true);
+        var current = await db.ApplicationRecords.AsNoTracking().SingleAsync();
+        Require(current.ProgrammeDescription == "Updated fictional programme" && current.Status == ReportedApplicationStatus.Planning, "Stale action overwrote or deleted the record.");
+        Require(await owner.Delete(item.Id, current.UpdatedAtUtc, true) is RedirectToActionResult, "Owner could not delete current record.");
+        Require(!await db.ApplicationRecords.AsNoTracking().AnyAsync(), "Confirmed application deletion failed.");
     }
 }
 static AlumniController Alumni(ApplicationDbContext db, string id, string role)
@@ -887,11 +929,11 @@ static Task SecurityAttributesDeclared()
     Require(Attribute.IsDefined(type.GetMethod("Profile", [typeof(StudentProfileInput)])!, typeof(ValidateAntiForgeryTokenAttribute)), "Profile POST has no antiforgery attribute.");
     var planning = typeof(PlanningController);
     Require(planning.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Planning controller has no Student role requirement.");
-    foreach (var name in new[] { "Create", "SetStatus" })
+    foreach (var name in new[] { "Create", "SetStatus", "Delete" })
         Require(Attribute.IsDefined(planning.GetMethod(name)!, typeof(ValidateAntiForgeryTokenAttribute)), $"Planning {name} has no antiforgery attribute.");
     var applications = typeof(ApplicationsController);
     Require(applications.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Applications controller has no Student role requirement.");
-    foreach (var name in new[] { "Create", "SetStatus" })
+    foreach (var name in new[] { "Create", "SetStatus", "UpdateDescription", "Delete" })
         Require(Attribute.IsDefined(applications.GetMethod(name)!, typeof(ValidateAntiForgeryTokenAttribute)), $"Applications {name} has no antiforgery attribute.");
     var experiences = typeof(ExperiencesController);
     foreach (var name in new[] { "Create", "Edit" })
