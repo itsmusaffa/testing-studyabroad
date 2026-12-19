@@ -11,6 +11,7 @@ public class StudentProfileInput
     [StringLength(100)] public string? SubjectInterest { get; set; }
     public string? StudyLevel { get; set; }
     public int? PreferredCountryId { get; set; }
+    public string? ExpectedProfileKey { get; set; }
     public int ExpectedRevision { get; set; }
     // Server-loaded options, never persisted from client binding.
     [Microsoft.AspNetCore.Mvc.ModelBinding.BindNever]

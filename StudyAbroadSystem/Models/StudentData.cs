@@ -15,6 +15,8 @@ public class StudentProfile
     [MaxLength(20)] public string? StudyLevel { get; set; }
     public int? PreferredCountryId { get; set; }
     public Country? PreferredCountry { get; set; }
+    // Per-creation identity distinguishes a recreated profile from an older revision 1.
+    [Required, MaxLength(32)] public string ProfileKey { get; set; } = Guid.NewGuid().ToString("N");
     public int Revision { get; set; } = 1;
 }
 

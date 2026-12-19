@@ -150,9 +150,9 @@ static async Task StudentProfileRevision()
         var duplicate = Controller(db, "student-a");
         Require(await duplicate.Profile(new StudentProfileInput { DisplayName = "Duplicate" }) is ViewResult && !duplicate.ModelState.IsValid, "Concurrent first save overwrote an existing profile.");
         var update = Controller(db, "student-a");
-        Require(await update.Profile(new StudentProfileInput { DisplayName = "Updated", SubjectInterest = "", StudyLevel = "Doctoral", ExpectedRevision = 1 }) is RedirectToActionResult, "Profile update failed.");
+        Require(await update.Profile(new StudentProfileInput { DisplayName = "Updated", SubjectInterest = "", StudyLevel = "Doctoral", ExpectedProfileKey = created.ProfileKey, ExpectedRevision = 1 }) is RedirectToActionResult, "Profile update failed.");
         var stale = Controller(db, "student-a");
-        Require(await stale.Profile(new StudentProfileInput { DisplayName = "Stale", ExpectedRevision = 1 }) is ViewResult && !stale.ModelState.IsValid, "Stale profile update was accepted.");
+        Require(await stale.Profile(new StudentProfileInput { DisplayName = "Stale", ExpectedProfileKey = created.ProfileKey, ExpectedRevision = 1 }) is ViewResult && !stale.ModelState.IsValid, "Stale profile update was accepted.");
         var invalid = Controller(db, "student-b");
         var invalidView = await invalid.Profile(new StudentProfileInput { DisplayName = "Other", StudyLevel = "Invented", PreferredCountryId = int.MaxValue }) as ViewResult;
         Require(invalidView?.Model is StudentProfileInput { Countries.Count: 1 } && !invalid.ModelState.IsValid && invalid.ModelState.ContainsKey(nameof(StudentProfileInput.PreferredCountryId)), "Invalid values were accepted or country choices were lost.");
@@ -161,9 +161,15 @@ static async Task StudentProfileRevision()
         Require(await Controller(db, "student-b").Profile() is ViewResult { Model: StudentProfileInput { ExpectedRevision: 0, DisplayName: "" } }, "Another student's profile was returned.");
         var universityId = await db.Universities.Select(x => x.Id).SingleAsync();
         db.UniversityShortlistEntries.Add(new UniversityShortlistEntry { UserId = "student-a", UniversityId = universityId }); await db.SaveChangesAsync();
-        Require(await Controller(db, "student-b").DeleteProfile(2, true) is NotFoundResult && await Controller(db, "student-a").DeleteProfile(2, false) is BadRequestResult, "Another student deleted the profile or confirmation was bypassed.");
-        Require(await Controller(db, "student-a").DeleteProfile(1, true) is RedirectToActionResult && await db.StudentProfiles.AsNoTracking().AnyAsync(x => x.UserId == "student-a"), "A stale deletion removed the profile.");
-        Require(await Controller(db, "student-a").DeleteProfile(2, true) is RedirectToActionResult && !await db.StudentProfiles.AsNoTracking().AnyAsync(x => x.UserId == "student-a") && await db.UniversityShortlistEntries.AnyAsync(x => x.UserId == "student-a"), "Confirmed profile deletion failed or removed another record.");
+        Require(await Controller(db, "student-b").DeleteProfile(created.ProfileKey, 2, true) is NotFoundResult && await Controller(db, "student-a").DeleteProfile(created.ProfileKey, 2, false) is BadRequestResult, "Another student deleted the profile or confirmation was bypassed.");
+        Require(await Controller(db, "student-a").DeleteProfile(created.ProfileKey, 1, true) is RedirectToActionResult && await db.StudentProfiles.AsNoTracking().AnyAsync(x => x.UserId == "student-a"), "A stale deletion removed the profile.");
+        Require(await Controller(db, "student-a").DeleteProfile(created.ProfileKey, 2, true) is RedirectToActionResult && !await db.StudentProfiles.AsNoTracking().AnyAsync(x => x.UserId == "student-a") && await db.UniversityShortlistEntries.AnyAsync(x => x.UserId == "student-a"), "Confirmed profile deletion failed or removed another record.");
+        Require(await Controller(db, "student-a").Profile(new StudentProfileInput { DisplayName = "Recreated" }) is RedirectToActionResult, "Profile recreation failed.");
+        var recreated = await db.StudentProfiles.AsNoTracking().SingleAsync();
+        Require(recreated.ProfileKey != created.ProfileKey && recreated.Revision == 1, "Recreated profile did not get a distinct identity.");
+        Require(await Controller(db, "student-a").DeleteProfile(created.ProfileKey, 1, true) is RedirectToActionResult && await db.StudentProfiles.AsNoTracking().AnyAsync(x => x.UserId == "student-a"), "Old deletion removed a recreated profile.");
+        var oldSave = Controller(db, "student-a");
+        Require(await oldSave.Profile(new StudentProfileInput { DisplayName = "Stale old profile", ExpectedProfileKey = created.ProfileKey, ExpectedRevision = 1 }) is ViewResult && !oldSave.ModelState.IsValid, "Old form modified a recreated profile.");
         Require(Attribute.IsDefined(typeof(StudentController).GetMethod("DeleteProfile")!, typeof(ValidateAntiForgeryTokenAttribute)), "Profile deletion antiforgery declaration missing.");
     }
 }

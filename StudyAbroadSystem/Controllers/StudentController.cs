@@ -15,6 +15,7 @@ namespace StudyAbroadSystem.Controllers;
 public class StudentController(ApplicationDbContext db) : Controller
 {
     private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
+    private static bool ValidProfileKey(string? key) => key is { Length: 32 } && key.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
     private async Task<StudentProfileInput> WithCountries(StudentProfileInput input)
     {
         input.Countries = await db.Countries.AsNoTracking().OrderBy(x => x.Name).ThenBy(x => x.Id)
@@ -29,7 +30,7 @@ public class StudentController(ApplicationDbContext db) : Controller
         if (userId is null) return Forbid();
         var profile = await db.StudentProfiles.AsNoTracking().SingleOrDefaultAsync(x => x.UserId == userId);
         return View(await WithCountries(new StudentProfileInput { DisplayName = profile?.DisplayName ?? "", SubjectInterest = profile?.SubjectInterest,
-            StudyLevel = profile?.StudyLevel, PreferredCountryId = profile?.PreferredCountryId, ExpectedRevision = profile?.Revision ?? 0 }));
+            StudyLevel = profile?.StudyLevel, PreferredCountryId = profile?.PreferredCountryId, ExpectedProfileKey = profile?.ProfileKey, ExpectedRevision = profile?.Revision ?? 0 }));
     }
 
     [HttpPost, ValidateAntiForgeryToken]
@@ -46,7 +47,7 @@ public class StudentController(ApplicationDbContext db) : Controller
         if (input.StudyLevel is not (null or "Undergraduate" or "Masters" or "Doctoral" or "Undecided")) ModelState.AddModelError(nameof(input.StudyLevel), "Choose a listed study level.");
         if (input.PreferredCountryId.HasValue && (input.PreferredCountryId.Value < 1 || !await db.Countries.AsNoTracking().AnyAsync(x => x.Id == input.PreferredCountryId.Value)))
             ModelState.AddModelError(nameof(input.PreferredCountryId), "Choose a listed country.");
-        if (input.ExpectedRevision < 0 || input.ExpectedRevision == int.MaxValue) ModelState.AddModelError("", "The profile version is invalid. Reopen the profile before saving.");
+        if (input.ExpectedRevision < 0 || input.ExpectedRevision == int.MaxValue || (input.ExpectedRevision > 0 && !ValidProfileKey(input.ExpectedProfileKey))) ModelState.AddModelError("", "The profile version is invalid. Reopen the profile before saving.");
         if (!ModelState.IsValid) return View(await WithCountries(input));
         if (input.ExpectedRevision == 0)
         {
@@ -64,7 +65,7 @@ public class StudentController(ApplicationDbContext db) : Controller
         }
         else
         {
-            var changed = await db.StudentProfiles.Where(x => x.UserId == userId && x.Revision == input.ExpectedRevision)
+            var changed = await db.StudentProfiles.Where(x => x.UserId == userId && x.ProfileKey == input.ExpectedProfileKey && x.Revision == input.ExpectedRevision)
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.DisplayName, input.DisplayName)
                     .SetProperty(x => x.SubjectInterest, input.SubjectInterest).SetProperty(x => x.StudyLevel, input.StudyLevel)
                     .SetProperty(x => x.PreferredCountryId, input.PreferredCountryId).SetProperty(x => x.Revision, x => x.Revision + 1));
@@ -79,12 +80,12 @@ public class StudentController(ApplicationDbContext db) : Controller
     }
 
     [HttpPost, ValidateAntiForgeryToken]
-    public async Task<IActionResult> DeleteProfile(int expectedRevision, bool confirm)
+    public async Task<IActionResult> DeleteProfile(string? expectedProfileKey, int expectedRevision, bool confirm)
     {
         var userId = CurrentUserId;
         if (userId is null) return Forbid();
-        if (!ModelState.IsValid || expectedRevision < 1 || !confirm) return BadRequest();
-        var deleted = await db.StudentProfiles.Where(x => x.UserId == userId && x.Revision == expectedRevision).ExecuteDeleteAsync();
+        if (!ModelState.IsValid || !ValidProfileKey(expectedProfileKey) || expectedRevision < 1 || !confirm) return BadRequest();
+        var deleted = await db.StudentProfiles.Where(x => x.UserId == userId && x.ProfileKey == expectedProfileKey && x.Revision == expectedRevision).ExecuteDeleteAsync();
         if (deleted != 1)
         {
             if (!await db.StudentProfiles.AsNoTracking().AnyAsync(x => x.UserId == userId)) return NotFound();
