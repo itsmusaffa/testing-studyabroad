@@ -57,6 +57,12 @@ public class TutorDirectoryPage
     public string? NextAfterUserId { get; init; }
 }
 
+public class ExperienceDirectoryPage
+{
+    public IReadOnlyList<AlumniExperience> Posts { get; init; } = Array.Empty<AlumniExperience>();
+    public int? BeforeId { get; init; }
+    public int? NextBeforeId { get; init; }
+}
 public class OwnExperiencePage
 {
     public IReadOnlyList<AlumniExperience> Posts { get; init; } = Array.Empty<AlumniExperience>();
