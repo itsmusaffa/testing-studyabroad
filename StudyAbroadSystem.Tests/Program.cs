@@ -38,6 +38,7 @@ await Run("admin role grant is restricted and audited", AdminGrantIsAudited);
 await Run("sandbox tutor rate decisions require eligible tutor and current version", TutorRateApproval);
 await Run("fictional sandbox estimates use current approved rates and booking ownership", SandboxQuotesAreScoped);
 await Run("sandbox validation rejects untrusted or inconsistent provider responses", SandboxValidationIsFailClosed);
+await Run("sandbox snapshots derive amount from current owned booking and approved rate", SandboxPriceSnapshotsAreScoped);
 await Run("local FAQ returns no invented answer for unknown search", FaqUnknownReturnsEmpty);
 await Run("booking state changes require the owning tutor", BookingOwnerAndState);
 await Run("overlapping tutor bookings cannot both be accepted", BookingRejectsOverlap);
@@ -473,6 +474,37 @@ static async Task SandboxQuotesAreScoped()
         Require(revoked is not null && revoked.TotalPaisa is null, "Revoked rate was used.");
         await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Pending));
         Require(await owner.SandboxQuote(booking.Id) is NotFoundResult, "A pending booking received an estimate.");
+    }
+}
+static async Task SandboxPriceSnapshotsAreScoped()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var tutor = await db.Users.SingleAsync(x => x.Id == "student-b"); tutor.EmailConfirmed = true;
+        db.TutorProfiles.Add(new TutorProfile { UserId = tutor.Id, DisplayName = "Fictional tutor", HourlyRateBdt = 999 });
+        db.Roles.Add(new IdentityRole { Id = "snapshot-tutor-role", Name = AppRoles.Tutor, NormalizedName = "TUTOR" });
+        db.UserRoles.Add(new IdentityUserRole<string> { UserId = tutor.Id, RoleId = "snapshot-tutor-role" });
+        await db.SaveChangesAsync();
+        var booking = new BookingRequest { StudentUserId = "student-a", TutorUserId = tutor.Id, Status = BookingStatus.Accepted, StartUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 7200, DurationMinutes = 30 };
+        var rate = new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = 500 };
+        db.BookingRequests.Add(booking); db.TutorRateDecisions.Add(rate); await db.SaveChangesAsync();
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-b", booking.Id, rate.Id, booking.StartUnixSeconds, 30) is null, "A different user captured a snapshot.");
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 31) is null, "Stale booking duration was accepted.");
+        var key = await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30);
+        Require(key is not null, "Current owned booking could not be captured.");
+        var snapshot = await db.SandboxPriceSnapshots.AsNoTracking().SingleAsync();
+        Require(snapshot.SnapshotKey == key && snapshot.StudentUserId == "student-a" && snapshot.TutorRateDecisionId == rate.Id && snapshot.HourlyRateBdt == 500 && snapshot.AmountPaisa == 25000, "Snapshot did not use current server-owned values.");
+        db.TutorRateDecisions.Add(new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = null }); await db.SaveChangesAsync();
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30) is null, "Revoked rate was captured.");
+        var smallRate = new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = 1 };
+        db.TutorRateDecisions.Add(smallRate); await db.SaveChangesAsync();
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, smallRate.Id, booking.StartUnixSeconds, 30) is null, "Below-sandbox-minimum amount was captured.");
+        var restoredRate = new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = 500 };
+        db.TutorRateDecisions.Add(restoredRate); await db.SaveChangesAsync();
+        await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Cancelled));
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, restoredRate.Id, booking.StartUnixSeconds, 30) is null, "Cancelled booking was captured.");
+        Require(await db.SandboxPriceSnapshots.CountAsync() == 1, "Rejected requests changed stored snapshots.");
     }
 }
 static async Task SandboxValidationIsFailClosed()
