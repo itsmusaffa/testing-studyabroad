@@ -22,6 +22,8 @@ await Run("shortlist rejects another user's entry", CannotRemoveAnotherUsersEntr
 await Run("shortlist reads are owner scoped", ReadsAreOwnerScoped);
 await Run("shortlist prevents duplicate user and university pairs", DuplicateIsRejected);
 await Run("student endpoints declare authorisation and antiforgery", SecurityAttributesDeclared);
+await Run("authentication and antiforgery cookies require HTTPS", CookieSafetyOptions);
+await Run("response security header defaults are restrictive", SecurityHeaderValues);
 await Run("fictional demo seed has expected records and no accounts", DemoSeedIsFictionalAndComplete);
 await Run("profile database check rejects whitespace", EmptyProfileIsRejected);
 await Run("shortlists require an existing user", MissingOwnerIsRejected);
@@ -528,13 +530,18 @@ static async Task AdminGrantIsAudited()
     Require((await roles.CreateAsync(new IdentityRole(AppRoles.Tutor))).Succeeded, "Role creation failed.");
     var target = new ApplicationUser { UserName = "fictional-target@example.invalid", Email = "fictional-target@example.invalid" };
     Require((await users.CreateAsync(target, "LongSynthetic1!Password")).Succeeded, "Target creation failed.");
-    Require((await users.ConfirmEmailAsync(target, await users.GenerateEmailConfirmationTokenAsync(target))).Succeeded, "Synthetic confirmation failed.");
     var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "synthetic-admin"), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test")) };
     var controller = new AdminController(db, users, roles) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
     Require(await controller.GrantRole(new RoleGrantInput { UserId = target.Id, Role = AppRoles.Admin }) is BadRequestResult, "Admin elevation was accepted.");
+    Require(await controller.GrantRole(new RoleGrantInput { UserId = target.Id, Role = AppRoles.Tutor }) is RedirectToActionResult && !await users.IsInRoleAsync(target, AppRoles.Tutor) && !await db.AdminAuditEntries.AnyAsync(), "Unconfirmed account received a role or audit.");
+    Require((await users.ConfirmEmailAsync(target, await users.GenerateEmailConfirmationTokenAsync(target))).Succeeded, "Synthetic confirmation failed.");
+    var previousStamp = await users.GetSecurityStampAsync(target);
     Require(await controller.GrantRole(new RoleGrantInput { UserId = target.Id, Role = AppRoles.Tutor }) is RedirectToActionResult, "Grant failed.");
     Require(await users.IsInRoleAsync(target, AppRoles.Tutor), "Tutor role was not assigned.");
-    Require(await db.AdminAuditEntries.CountAsync(x => x.ActorUserId == "synthetic-admin" && x.TargetUserId == target.Id && x.Action == "Grant:Tutor") == 1, "Grant audit was not written.");
+    var currentStamp = await users.GetSecurityStampAsync(target);
+    Require(currentStamp != previousStamp, "Grant did not rotate the security stamp.");
+    Require(await controller.GrantRole(new RoleGrantInput { UserId = target.Id, Role = AppRoles.Tutor }) is RedirectToActionResult && await users.GetSecurityStampAsync(target) == currentStamp, "Duplicate grant rotated stamp.");
+    Require(await db.AdminAuditEntries.CountAsync(x => x.ActorUserId == "synthetic-admin" && x.TargetUserId == target.Id && x.Action == "Grant:Tutor") == 1, "Grant audit was not written exactly once.");
 }
 static async Task AdminRoleRemoval()
 {
@@ -1152,6 +1159,11 @@ static async Task AlumniVerificationIsAudited()
     Require((await db.AlumniProfiles.AsNoTracking().SingleAsync()).IsVerifiedByAdmin, "Verification was not stored.");
     Require(await db.AdminAuditEntries.CountAsync(x => x.TargetUserId == target.Id && x.Action == "AlumniVerified") == 1, "Verification audit was not recorded.");
     Require(await db.UserNotifications.CountAsync(x => x.RecipientUserId == target.Id && x.Target == NotificationTarget.AlumniProfile) == 1, "Verification notice was not recorded.");
+    Require(await controller.SetAlumniVerification(target.Id, true) is RedirectToActionResult && await db.AdminAuditEntries.CountAsync() == 1 && await db.UserNotifications.CountAsync() == 1, "Repeated verification created duplicate audit or notification.");
+    Require((await users.RemoveFromRoleAsync(target, AppRoles.Alumni)).Succeeded, "Synthetic role removal failed.");
+    Require(await controller.SetAlumniVerification(target.Id, false) is RedirectToActionResult && !(await db.AlumniProfiles.AsNoTracking().SingleAsync()).IsVerifiedByAdmin, "Badge could not be removed from ineligible alumni.");
+    Require(await controller.SetAlumniVerification(target.Id, true) is RedirectToActionResult && !(await db.AlumniProfiles.AsNoTracking().SingleAsync()).IsVerifiedByAdmin, "Removed role was verified.");
+    Require(await db.AdminAuditEntries.CountAsync() == 2 && await db.UserNotifications.CountAsync() == 2, "Rejected or repeated verification created audit/notification.");
     context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, target.Id), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test"));
     Require(await controller.SetAlumniVerification(target.Id, true) is ForbidResult, "Self-verification was allowed.");
 }
@@ -1387,6 +1399,25 @@ static async Task RetainedMessagesArePrivate()
         Require(!await db.ConnectionMessages.AsNoTracking().AnyAsync(x => x.Id == firstPage.Messages[0].Id), "Retained message remained after deletion.");
         Require(Attribute.IsDefined(typeof(RetainedMessagesController), typeof(AuthorizeAttribute)) && Attribute.IsDefined(typeof(RetainedMessagesController).GetMethod("Delete")!, typeof(ValidateAntiForgeryTokenAttribute)), "Retained message authorization declarations are missing.");
     }
+}
+static Task SecurityHeaderValues()
+{
+    var headers = new HeaderDictionary();
+    headers["Referrer-Policy"] = "unsafe-url";
+    ResponseSecurityHeaders.Apply(headers);
+    Require(headers["Referrer-Policy"] == "no-referrer" && headers["X-Content-Type-Options"] == "nosniff", "Expected security header values were not applied.");
+    return Task.CompletedTask;
+}
+static Task CookieSafetyOptions()
+{
+    var auth = new Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions();
+    CookieSafety.ConfigureIdentity(auth);
+    Require(auth.Cookie.SecurePolicy == CookieSecurePolicy.Always && auth.Cookie.HttpOnly == true && auth.Cookie.SameSite == SameSiteMode.Lax && auth.LoginPath == "/Account/Login", "Authentication cookie policy is incomplete.");
+    Require(auth.ExpireTimeSpan == TimeSpan.FromHours(8) && auth.SlidingExpiration, "Authentication expiry settings changed.");
+    var antiforgery = new Microsoft.AspNetCore.Antiforgery.AntiforgeryOptions();
+    CookieSafety.ConfigureAntiforgery(antiforgery);
+    Require(antiforgery.Cookie.SecurePolicy == CookieSecurePolicy.Always && antiforgery.Cookie.HttpOnly == true && antiforgery.Cookie.SameSite == SameSiteMode.Lax, "Antiforgery cookie policy is incomplete.");
+    return Task.CompletedTask;
 }
 static Task SecurityAttributesDeclared()
 {
