@@ -422,10 +422,10 @@ static async Task BookingOwnerAndState()
         await db.SaveChangesAsync();
         var record = new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 7200, DurationMinutes = 60 };
         db.BookingRequests.Add(record); await db.SaveChangesAsync();
-        await Bookings(db, "student-c", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted);
+        await Bookings(db, "student-c", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted, record.StartUnixSeconds, record.DurationMinutes);
         Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Pending, "Another tutor changed the request.");
-        Require(await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Cancelled) is BadRequestResult, "Invalid decision was accepted.");
-        await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted);
+        Require(await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Cancelled, record.StartUnixSeconds, record.DurationMinutes) is BadRequestResult, "Invalid decision was accepted.");
+        await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted, record.StartUnixSeconds, record.DurationMinutes);
         Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Accepted, "Tutor acceptance did not persist.");
         Require(await db.UserNotifications.CountAsync(x => x.RecipientUserId == "student-a" && x.Target == NotificationTarget.StudentBookings) == 1, "Student booking notice missing.");
         Require(await Bookings(db, "student-c", AppRoles.Student).Cancel(record.Id) is NotFoundResult, "Another student cancelled the request.");
@@ -443,7 +443,7 @@ static async Task BookingRejectsOverlap()
         db.BookingRequests.Add(new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = start, DurationMinutes = 60, Status = BookingStatus.Accepted });
         var pending = new BookingRequest { StudentUserId = "student-c", TutorUserId = "student-b", StartUnixSeconds = start + 1800, DurationMinutes = 60 };
         db.BookingRequests.Add(pending); await db.SaveChangesAsync();
-        await Bookings(db, "student-b", AppRoles.Tutor).Respond(pending.Id, BookingStatus.Accepted);
+        await Bookings(db, "student-b", AppRoles.Tutor).Respond(pending.Id, BookingStatus.Accepted, pending.StartUnixSeconds, pending.DurationMinutes);
         Require((await db.BookingRequests.AsNoTracking().SingleAsync(x => x.Id == pending.Id)).Status == BookingStatus.Pending, "Overlapping request was accepted.");
     }
 }
@@ -456,10 +456,17 @@ static async Task BookingRescheduleResetsStatus()
         var booking = new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 7200, DurationMinutes = 60, Status = BookingStatus.Accepted };
         db.BookingRequests.Add(booking); await db.SaveChangesAsync();
         var future = DateTime.UtcNow.AddDays(3).ToString("yyyy-MM-dd'T'HH:mm", System.Globalization.CultureInfo.InvariantCulture);
-        var result = await Bookings(db, "student-a", AppRoles.Student).Reschedule(new RescheduleInput { Id = booking.Id, StartUtc = future, DurationMinutes = 45 });
+        var result = await Bookings(db, "student-a", AppRoles.Student).Reschedule(new RescheduleInput { Id = booking.Id, ExpectedStartUnixSeconds = booking.StartUnixSeconds, ExpectedDurationMinutes = booking.DurationMinutes, ExpectedStatus = booking.Status, StartUtc = future, DurationMinutes = 45 });
         Require(result is RedirectToActionResult, "Reschedule did not redirect.");
         var updated = await db.BookingRequests.AsNoTracking().SingleAsync();
         Require(updated.Status == BookingStatus.Pending && updated.DurationMinutes == 45, "Reschedule did not return request to pending.");
+        await Bookings(db, "student-b", AppRoles.Tutor).Respond(booking.Id, BookingStatus.Accepted, booking.StartUnixSeconds, booking.DurationMinutes);
+        Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Pending, "Tutor accepted a different rescheduled time.");
+        await Bookings(db, "student-b", AppRoles.Tutor).Respond(booking.Id, BookingStatus.Accepted, updated.StartUnixSeconds, updated.DurationMinutes);
+        Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Accepted, "Tutor could not accept the current time.");
+        await Bookings(db, "student-a", AppRoles.Student).Reschedule(new RescheduleInput { Id = booking.Id, ExpectedStartUnixSeconds = updated.StartUnixSeconds, ExpectedDurationMinutes = updated.DurationMinutes, ExpectedStatus = BookingStatus.Pending, StartUtc = future, DurationMinutes = 30 });
+        var afterStaleEdit = await db.BookingRequests.AsNoTracking().SingleAsync();
+        Require(afterStaleEdit.Status == BookingStatus.Accepted && afterStaleEdit.DurationMinutes == 45, "Stale reschedule overwrote the accepted request.");
     }
 }
 static TutorsController Tutors(ApplicationDbContext db, string id)
