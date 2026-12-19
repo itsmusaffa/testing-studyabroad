@@ -38,6 +38,12 @@ builder.Services.AddRateLimiter(options =>
         { PermitLimit = 10, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
 });
 var app = builder.Build();
+// Set privacy and MIME-sniffing protections on application responses, including errors.
+app.Use(async (context, next) =>
+{
+    ResponseSecurityHeaders.Apply(context.Response.Headers);
+    await next();
+});
 if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler("/Home/Error");

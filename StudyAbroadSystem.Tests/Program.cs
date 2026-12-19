@@ -23,6 +23,7 @@ await Run("shortlist reads are owner scoped", ReadsAreOwnerScoped);
 await Run("shortlist prevents duplicate user and university pairs", DuplicateIsRejected);
 await Run("student endpoints declare authorisation and antiforgery", SecurityAttributesDeclared);
 await Run("authentication and antiforgery cookies require HTTPS", CookieSafetyOptions);
+await Run("response security header defaults are restrictive", SecurityHeaderValues);
 await Run("fictional demo seed has expected records and no accounts", DemoSeedIsFictionalAndComplete);
 await Run("profile database check rejects whitespace", EmptyProfileIsRejected);
 await Run("shortlists require an existing user", MissingOwnerIsRejected);
@@ -1388,6 +1389,14 @@ static async Task RetainedMessagesArePrivate()
         Require(!await db.ConnectionMessages.AsNoTracking().AnyAsync(x => x.Id == firstPage.Messages[0].Id), "Retained message remained after deletion.");
         Require(Attribute.IsDefined(typeof(RetainedMessagesController), typeof(AuthorizeAttribute)) && Attribute.IsDefined(typeof(RetainedMessagesController).GetMethod("Delete")!, typeof(ValidateAntiForgeryTokenAttribute)), "Retained message authorization declarations are missing.");
     }
+}
+static Task SecurityHeaderValues()
+{
+    var headers = new HeaderDictionary();
+    headers["Referrer-Policy"] = "unsafe-url";
+    ResponseSecurityHeaders.Apply(headers);
+    Require(headers["Referrer-Policy"] == "no-referrer" && headers["X-Content-Type-Options"] == "nosniff", "Expected security header values were not applied.");
+    return Task.CompletedTask;
 }
 static Task CookieSafetyOptions()
 {
