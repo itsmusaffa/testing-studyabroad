@@ -23,6 +23,16 @@ public class AdminController(ApplicationDbContext db, UserManager<ApplicationUse
         ViewBag.AlumniProfiles = await db.AlumniProfiles.AsNoTracking().Where(x => ids.Contains(x.UserId)).ToDictionaryAsync(x => x.UserId);
         return View(accounts);
     }
+    [HttpGet, ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)] public async Task<IActionResult> Audit(long? beforeId = null)
+    {
+        if (!ModelState.IsValid || (beforeId.HasValue && beforeId.Value < 1)) return BadRequest();
+        var query = db.AdminAuditEntries.AsNoTracking().AsQueryable();
+        if (beforeId.HasValue) query = query.Where(x => x.Id < beforeId.Value);
+        var entries = await query.OrderByDescending(x => x.Id).Take(101).ToListAsync();
+        var hasMore = entries.Count > 100;
+        if (hasMore) entries.RemoveAt(100);
+        return View(new AdminAuditPage { Entries = entries, NextBeforeId = hasMore ? entries[^1].Id : null });
+    }
     [HttpPost, ValidateAntiForgeryToken] public async Task<IActionResult> GrantRole(RoleGrantInput input)
     {
         var actor = User.FindFirstValue(ClaimTypes.NameIdentifier);

@@ -1,0 +1,5 @@
+@model AdminAuditPage
+@{ ViewData["Title"] = "Admin audit"; }
+<section class="page-heading"><div class="shell"><div class="eyebrow"><span></span> ADMINISTRATION</div><h1>Administrative <em>audit.</em></h1><p>Shows actions recorded by this prototype only; it is not a complete security audit. Use fictional accounts only and do not share identifiers.</p></div></section>
+<section class="shell section"><p><a asp-action="Index">← Account administration</a></p>@if (Model.Entries.Count == 0) { <p class="empty">No audit entries in this page.</p> } else { <div class="detail-grid"><div>@foreach (var entry in Model.Entries) { <article class="detail-row"><div><h2>@entry.Action</h2><p>Actor ID: @entry.ActorUserId</p><p>Target ID: @entry.TargetUserId</p><p>Recorded UTC: @entry.CreatedAtUtc.ToUniversalTime().ToString("u")</p></div></article> }</div></div> }
+@if (Model.NextBeforeId.HasValue) { <p><a asp-action="Audit" asp-route-beforeId="@Model.NextBeforeId">Older entries →</a></p> }<p class="muted">Up to 100 entries per page; no audit export, event coverage guarantee or retention policy is implemented.</p></section>

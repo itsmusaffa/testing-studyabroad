@@ -57,6 +57,8 @@ await Run("starter checklist is limited to the authenticated owner and allowed c
 await Run("booking request actions preserve their route and request view", BookingRequestActionNames);
 await Run("fictional SOP drafts are owner scoped and reject stale edits", SopDraftOwnershipAndConcurrency);
 await Run("fictional SOP export and deletion require ownership and current revision", SopExportAndDeletion);
+await Run("practice edit and delete enforce ownership and original values", PracticeEditAndDelete);
+await Run("admin audit history is paginated and restricted", AdminAuditPagination);
 Console.WriteLine($"{total - failures.Count}/{total} checks passed.");
 if (failures.Count > 0) { foreach (var failure in failures) Console.Error.WriteLine(failure); return 1; }
 return 0;
@@ -912,6 +914,50 @@ static async Task SopExportAndDeletion()
         Require(await owner.Delete(draft.Id, 1, true) is RedirectToActionResult && await db.SopDrafts.AsNoTracking().AnyAsync(x => x.Id == draft.Id), "Stale deletion removed the draft.");
         Require(await owner.Delete(draft.Id, 2, true) is RedirectToActionResult && !await db.SopDrafts.AsNoTracking().AnyAsync(x => x.Id == draft.Id), "Confirmed owner deletion failed.");
         Require(Attribute.IsDefined(typeof(SopController).GetMethod("Delete")!, typeof(ValidateAntiForgeryTokenAttribute)), "Delete antiforgery declaration missing.");
+    }
+}
+
+static async Task PracticeEditAndDelete()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var attempt = new PracticeAttempt { UserId = "student-a", Label = "Sample", Percentage = 50 };
+        db.PracticeAttempts.Add(attempt); await db.SaveChangesAsync();
+        static PracticeController AsUser(ApplicationDbContext database, string id)
+        {
+            var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+            return new PracticeController(database) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+        }
+        var owner = AsUser(db, "student-a"); var outsider = AsUser(db, "student-b");
+        Require(await outsider.Edit(attempt.Id) is NotFoundResult, "Another user could read the record.");
+        Require(await outsider.Edit(new PracticeEditInput { Id = attempt.Id, Label = "Wrong", Percentage = 70, ExpectedLabel = "Sample", ExpectedPercentage = 50 }) is NotFoundResult, "Another user could edit the record.");
+        Require(await outsider.Delete(attempt.Id, "Sample", 50, true) is NotFoundResult, "Another user could delete the record.");
+        Require(await owner.Edit(new PracticeEditInput { Id = attempt.Id, Label = "Updated", Percentage = 70, ExpectedLabel = "Sample", ExpectedPercentage = 50 }) is RedirectToActionResult, "Owner edit failed.");
+        owner.ModelState.Clear();
+        Require(await owner.Edit(new PracticeEditInput { Id = attempt.Id, Label = "Stale", Percentage = 10, ExpectedLabel = "Sample", ExpectedPercentage = 50 }) is ViewResult && !owner.ModelState.IsValid, "Stale edit was accepted.");
+        owner.ModelState.Clear();
+        Require(await owner.Delete(attempt.Id, "Updated", 70, false) is BadRequestResult, "Deletion without confirmation was accepted.");
+        Require(await owner.Delete(attempt.Id, "Sample", 50, true) is RedirectToActionResult && await db.PracticeAttempts.AsNoTracking().AnyAsync(x => x.Id == attempt.Id), "Stale deletion removed a record.");
+        Require(await owner.Delete(attempt.Id, "Updated", 70, true) is RedirectToActionResult && !await db.PracticeAttempts.AsNoTracking().AnyAsync(x => x.Id == attempt.Id), "Confirmed owner deletion failed.");
+        Require(Attribute.IsDefined(typeof(PracticeController).GetMethod("Delete")!, typeof(ValidateAntiForgeryTokenAttribute)), "Deletion antiforgery declaration missing.");
+    }
+}
+
+static async Task AdminAuditPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        for (var i = 0; i < 105; i++) db.AdminAuditEntries.Add(new AdminAuditEntry { ActorUserId = "sample-actor", TargetUserId = "sample-target", Action = "Sample" });
+        await db.SaveChangesAsync();
+        var controller = new AdminController(db, null!, null!);
+        var first = (await controller.Audit() as ViewResult)?.Model as AdminAuditPage;
+        Require(first is not null && first.Entries.Count == 100 && first.NextBeforeId.HasValue, "First audit page is incorrect.");
+        var second = (await controller.Audit(first!.NextBeforeId) as ViewResult)?.Model as AdminAuditPage;
+        Require(second is not null && second.Entries.Count == 5 && !second.NextBeforeId.HasValue, "Second audit page is incorrect.");
+        Require(await controller.Audit(0) is BadRequestResult, "Invalid cursor was accepted.");
+        Require(typeof(AdminController).GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Admin), "Admin role declaration missing.");
     }
 }
 
