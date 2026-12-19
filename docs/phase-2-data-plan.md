@@ -55,3 +55,7 @@ The current source proposes an additional `SandboxPriceSnapshots` table with res
 ## Later schema proposal: inert sandbox payment intents
 
 Source now proposes `SandboxPaymentIntents`, with restricted booking/snapshot foreign keys and unique booking and transaction-ID indexes. No migration or existing database operation has been performed. The present conservative one-intent-per-booking rule has no release/retry mechanism and does not handle provider outcomes, callbacks, refunds or reconciliation; it is an unfinished design, not a payment system. Existing databases must not be modified without the separately approved reviewed migration plan and verified backup.
+
+## Later schema proposal: sandbox validation evidence
+
+Source proposes `SandboxValidationEvidence`, with unique intent and validation-ID indexes and a restricted intent foreign key. It is held only for reconciliation and is not a payment status, entitlement or settlement record. No migration or existing database operation has occurred. Existing databases must not be changed without the separately approved reviewed migration plan and verified backup; evidence retention, provider replay, cancellation/refund and reconciliation policies still require design and testing.

@@ -26,6 +26,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<TutorRateDecision> TutorRateDecisions => Set<TutorRateDecision>();
     public DbSet<SandboxPriceSnapshot> SandboxPriceSnapshots => Set<SandboxPriceSnapshot>();
     public DbSet<SandboxPaymentIntent> SandboxPaymentIntents => Set<SandboxPaymentIntent>();
+    public DbSet<SandboxValidationEvidence> SandboxValidationEvidence => Set<SandboxValidationEvidence>();
     public DbSet<BookingRequest> BookingRequests => Set<BookingRequest>();
     public DbSet<UserNotification> UserNotifications => Set<UserNotification>();
     protected override void OnModelCreating(ModelBuilder builder)
@@ -188,6 +189,13 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             entity.HasOne(x => x.Booking).WithMany().HasForeignKey(x => x.BookingRequestId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.Snapshot).WithMany().HasForeignKey(x => x.SandboxPriceSnapshotId).OnDelete(DeleteBehavior.Restrict);
             entity.ToTable(t => t.HasCheckConstraint("CK_SandboxIntent_TransactionId", "length([TransactionId]) BETWEEN 1 AND 30"));
+        });
+        builder.Entity<SandboxValidationEvidence>(entity =>
+        {
+            entity.HasIndex(x => x.SandboxPaymentIntentId).IsUnique();
+            entity.HasIndex(x => x.ValidationId).IsUnique();
+            entity.HasOne(x => x.Intent).WithMany().HasForeignKey(x => x.SandboxPaymentIntentId).OnDelete(DeleteBehavior.Restrict);
+            entity.ToTable(t => t.HasCheckConstraint("CK_SandboxEvidence_ValidationId", "length([ValidationId]) BETWEEN 1 AND 50"));
         });
         builder.Entity<BookingRequest>(entity =>
         {
