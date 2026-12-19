@@ -32,16 +32,26 @@ public class SopReviewsController(ApplicationDbContext db) : Controller
     {
         var userId = CurrentUserId; if (userId is null) return Forbid();
         if (!ModelState.IsValid || draftId < 1 || string.IsNullOrWhiteSpace(tutorUserId) || tutorUserId.Length > 450 || tutorUserId == userId) return BadRequest();
-        if (!await db.SopDrafts.AnyAsync(x => x.Id == draftId && x.UserId == userId)) return NotFound();
-        var available = await db.TutorProfiles.AnyAsync(x => x.UserId == tutorUserId && x.IsDiscoverable && x.User.EmailConfirmed &&
-            db.UserRoles.Any(ur => ur.UserId == x.UserId && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Tutor)));
-        if (!available) return NotFound();
-        var request = new SopReviewRequest { SopDraftId = draftId, TutorUserId = tutorUserId };
-        db.SopReviewRequests.Add(request);
-        try { await db.SaveChangesAsync(); TempData["Notice"] = "Review request sent in this application. No payment or email was sent."; }
-        catch (DbUpdateException ex) when (ex.InnerException is SqliteException { SqliteExtendedErrorCode: 2067 })
+        var now = DateTimeOffset.UtcNow;
+        try
         {
-            db.Entry(request).State = EntityState.Detached;
+            // Ownership and eligibility are checked by the insertion itself, rather than
+            // read separately before an unguarded write or a concurrent draft deletion.
+            var inserted = await db.Database.ExecuteSqlInterpolatedAsync($@"INSERT INTO [SopReviewRequests]
+                ([SopDraftId], [TutorUserId], [Status], [CreatedAtUtc], [UpdatedAtUtc])
+                SELECT d.[Id], {tutorUserId}, {(int)SopReviewStatus.Pending}, {now}, {now}
+                FROM [SopDrafts] AS d
+                WHERE d.[Id] = {draftId} AND d.[UserId] = {userId}
+                  AND EXISTS (SELECT 1 FROM [TutorProfiles] AS t
+                    INNER JOIN [AspNetUsers] AS u ON u.[Id] = t.[UserId]
+                    INNER JOIN [AspNetUserRoles] AS ur ON ur.[UserId] = u.[Id]
+                    INNER JOIN [AspNetRoles] AS r ON r.[Id] = ur.[RoleId]
+                    WHERE t.[UserId] = {tutorUserId} AND t.[IsDiscoverable] = 1 AND u.[EmailConfirmed] = 1 AND r.[Name] = {AppRoles.Tutor})");
+            if (inserted != 1) return NotFound();
+            TempData["Notice"] = "Review request sent in this application. No payment or email was sent.";
+        }
+        catch (SqliteException ex) when (ex.SqliteExtendedErrorCode == 2067)
+        {
             if (!await db.SopReviewRequests.AsNoTracking().AnyAsync(x => x.SopDraftId == draftId && x.Draft.UserId == userId && x.TutorUserId == tutorUserId && (x.Status == SopReviewStatus.Pending || x.Status == SopReviewStatus.Accepted))) throw;
             TempData["Notice"] = "A pending or accepted review request already exists.";
         }

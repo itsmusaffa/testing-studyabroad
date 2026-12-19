@@ -49,6 +49,7 @@ public class TutorDirectoryPage
 public class ExperienceInput
 {
     public int Id { get; set; }
+    public DateTimeOffset? ExpectedUpdatedAtUtc { get; set; }
     [Required, StringLength(150)] public string Title { get; set; } = "";
     [Required, StringLength(3000)] public string Body { get; set; } = "";
 }

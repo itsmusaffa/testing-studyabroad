@@ -761,6 +761,15 @@ static async Task ExperiencesRespectPrivacy()
         profile.IsDiscoverable = true; await db.SaveChangesAsync();
         var shown = await Experiences(db, "student-a").Index() as ViewResult;
         Require(shown?.Model is IReadOnlyList<AlumniExperience> visible && visible.Count == 1, "A discoverable author's post was not shown.");
+        Require(await Experiences(db, "student-b").Delete(post.Id, post.UpdatedAtUtc, false) is BadRequestResult, "Post deletion did not require confirmation.");
+        Require(await Experiences(db, "student-a").Delete(post.Id, post.UpdatedAtUtc, true) is NotFoundResult, "Another user could delete the post.");
+        Require(await Experiences(db, "student-b").Edit(new ExperienceInput { Id = post.Id, Title = "Updated fictional story", Body = "Updated synthetic text", ExpectedUpdatedAtUtc = post.UpdatedAtUtc }) is RedirectToActionResult, "Owner could not edit the post.");
+        Require(await Experiences(db, "student-b").Edit(new ExperienceInput { Id = post.Id, Title = "Stale", Body = "Stale", ExpectedUpdatedAtUtc = post.UpdatedAtUtc }) is ViewResult, "Stale post edit was not rejected.");
+        await Experiences(db, "student-b").Delete(post.Id, post.UpdatedAtUtc, true);
+        var current = await db.AlumniExperiences.AsNoTracking().SingleAsync();
+        Require(current.Title == "Updated fictional story", "Stale post edit or deletion succeeded.");
+        Require(await Experiences(db, "student-b").Delete(post.Id, current.UpdatedAtUtc, true) is RedirectToActionResult, "Owner could not delete current post.");
+        Require(!await db.AlumniExperiences.AsNoTracking().AnyAsync(), "Post deletion failed.");
     }
 }
 static async Task AlumniVerificationIsAudited()
@@ -942,6 +951,9 @@ static Task SecurityAttributesDeclared()
         Require(method.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Alumni), $"Experience {name} has no Alumni role requirement.");
         Require(Attribute.IsDefined(method, typeof(ValidateAntiForgeryTokenAttribute)), $"Experience {name} has no antiforgery attribute.");
     }
+    var deleteExperience = experiences.GetMethod("Delete")!;
+    Require(deleteExperience.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Alumni), "Experience delete has no Alumni role requirement.");
+    Require(Attribute.IsDefined(deleteExperience, typeof(ValidateAntiForgeryTokenAttribute)), "Experience delete has no antiforgery attribute.");
     var documents = typeof(DocumentsController);
     Require(documents.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Documents controller has no Student role requirement.");
     foreach (var name in new[] { "Create", "Update", "Delete" })
@@ -1280,6 +1292,7 @@ static async Task SopReviewConsentAndRevision()
         var tutor = AsUser(db, "student-b", AppRoles.Tutor);
         Require(await outsider.Invite(draft.Id, "student-b") is NotFoundResult, "Outsider could invite a tutor to someone else's draft.");
         Require(await student.Invite(draft.Id, "student-b") is RedirectToActionResult, "Review invitation failed.");
+        Require(await student.Invite(draft.Id, "student-b") is RedirectToActionResult && await db.SopReviewRequests.AsNoTracking().CountAsync() == 1, "Duplicate invitation was not handled.");
         var review = await db.SopReviewRequests.AsNoTracking().SingleAsync();
         Require(await tutor.Review(review.Id) is NotFoundResult, "Pending request exposed the draft body.");
         Require(await outsider.Revoke(review.Id) is NotFoundResult, "Outsider could revoke the request.");
