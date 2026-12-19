@@ -1058,18 +1058,29 @@ static async Task BookingMessagePrivacy()
         var tutor = AsUser(db, "student-b", AppRoles.Tutor);
         var outsider = AsUser(db, "student-c", AppRoles.Student);
         Require(await outsider.Thread(booking.Id) is NotFoundResult && await outsider.Send(booking.Id, "Other fictional text") is NotFoundResult, "Outsider accessed a session thread.");
+        await db.Database.ExecuteSqlRawAsync("CREATE TRIGGER FailBookingMessageNotice BEFORE INSERT ON UserNotifications BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END;");
+        var noticeFailure = false;
+        try { await owner.Send(booking.Id, "Rollback fictional text"); }
+        catch (DbUpdateException) { noticeFailure = true; }
+        db.ChangeTracker.Clear();
+        Require(noticeFailure && !await db.BookingMessages.AsNoTracking().AnyAsync() && !await db.UserNotifications.AsNoTracking().AnyAsync(), "Message was committed despite notice failure.");
+        await db.Database.ExecuteSqlRawAsync("DROP TRIGGER FailBookingMessageNotice;");
         Require(await owner.Send(booking.Id, " Fictional message ") is RedirectToActionResult, "Participant could not send.");
         var sent = await db.BookingMessages.AsNoTracking().SingleAsync();
         Require(sent.SenderUserId == "student-a" && sent.Body == "Fictional message", "Sender or text was incorrect.");
+        var tutorNotice = await db.UserNotifications.AsNoTracking().SingleAsync();
+        Require(tutorNotice.RecipientUserId == "student-b" && tutorNotice.Target == NotificationTarget.TutorBookings && !tutorNotice.Message.Contains(sent.Body), "Notice recipient, target or privacy was wrong.");
+        Require(await tutor.Send(booking.Id, "Tutor fictional reply") is RedirectToActionResult, "Tutor could not send.");
+        Require(await db.UserNotifications.AsNoTracking().AnyAsync(x => x.RecipientUserId == "student-a" && x.Target == NotificationTarget.StudentBookings && !x.Message.Contains("Tutor fictional reply")), "Student notice missing or included message text.");
         var thread = (await tutor.Thread(booking.Id) as ViewResult)?.Model as BookingConversationPage;
-        Require(thread is not null && thread.Messages.Count == 1 && thread.Messages[0].Id == sent.Id, "Tutor could not read accepted session message.");
+        Require(thread is not null && thread.Messages.Count == 2 && thread.Messages.Any(x => x.Id == sent.Id), "Tutor could not read accepted session message.");
         Require(await tutor.Delete(sent.Id, true) is NotFoundResult && await owner.Delete(sent.Id, false) is BadRequestResult, "Sender deletion protections failed.");
         await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Cancelled));
         Require(await tutor.Thread(booking.Id) is NotFoundResult && await owner.Send(booking.Id, "After cancel") is NotFoundResult, "Closed session allowed thread access or send.");
         await db.UserRoles.Where(x => x.UserId == "student-a" && x.RoleId == "bm-student").ExecuteDeleteAsync();
         var retained = (await owner.MySent() as ViewResult)?.Model as OwnBookingMessagesPage;
         Require(retained is not null && retained.Messages.Count == 1, "Sender could not find retained messages after role removal.");
-        Require(await owner.Delete(sent.Id, true) is RedirectToActionResult && !await db.BookingMessages.AsNoTracking().AnyAsync(), "Sender could not delete retained message.");
+        Require(await owner.Delete(sent.Id, true) is RedirectToActionResult && !await db.BookingMessages.AsNoTracking().AnyAsync(x => x.Id == sent.Id) && await db.UserNotifications.CountAsync() == 2, "Sender could not delete retained message or notices were unexpectedly deleted.");
         Require(Attribute.IsDefined(typeof(BookingMessagesController).GetMethod("Send")!, typeof(ValidateAntiForgeryTokenAttribute)) && Attribute.IsDefined(typeof(BookingMessagesController).GetMethod("Delete")!, typeof(ValidateAntiForgeryTokenAttribute)), "Message antiforgery declaration missing.");
     }
 }

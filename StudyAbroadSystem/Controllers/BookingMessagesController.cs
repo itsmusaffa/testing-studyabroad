@@ -44,6 +44,8 @@ public class BookingMessagesController(ApplicationDbContext db) : Controller
         if (!ModelState.IsValid || bookingId < 1 || body.Length is 0 or > 2000) return BadRequest();
         var student = User.IsInRole(AppRoles.Student); var tutor = User.IsInRole(AppRoles.Tutor);
         var now = DateTimeOffset.UtcNow;
+        // Both the message and its generic notice commit together, or neither does.
+        await using var transaction = await db.Database.BeginTransactionAsync();
         // Participant, accepted state, current role and confirmation are checked at insertion.
         var inserted = await db.Database.ExecuteSqlInterpolatedAsync($@"INSERT INTO [BookingMessages]
             ([BookingRequestId], [SenderUserId], [Body], [CreatedAtUtc])
@@ -55,7 +57,18 @@ public class BookingMessagesController(ApplicationDbContext db) : Controller
                 OR ({tutor} AND b.[TutorUserId] = {userId} AND EXISTS
                     (SELECT 1 FROM [AspNetUserRoles] AS ur INNER JOIN [AspNetRoles] AS r ON r.[Id] = ur.[RoleId] WHERE ur.[UserId] = {userId} AND r.[Name] = {AppRoles.Tutor})))");
         if (inserted != 1) return NotFound();
-        TempData["Notice"] = "Your fictional message was sent in this application. No email was sent.";
+        var parties = await db.BookingRequests.AsNoTracking()
+            .Where(b => b.Id == bookingId).Select(b => new { b.StudentUserId, b.TutorUserId }).SingleAsync();
+        var senderIsStudent = parties.StudentUserId == userId;
+        db.UserNotifications.Add(new UserNotification
+        {
+            RecipientUserId = senderIsStudent ? parties.TutorUserId : parties.StudentUserId,
+            Target = senderIsStudent ? NotificationTarget.TutorBookings : NotificationTarget.StudentBookings,
+            Message = "You received a fictional session message."
+        });
+        await db.SaveChangesAsync();
+        await transaction.CommitAsync();
+        TempData["Notice"] = "Your fictional message and an in-app notice were sent. No email was sent.";
         return RedirectToAction(nameof(Thread), new { id = bookingId });
     }
 
@@ -80,7 +93,7 @@ public class BookingMessagesController(ApplicationDbContext db) : Controller
         var deleted = await db.BookingMessages.Where(m => m.Id == id && m.SenderUserId == userId &&
             (m.Booking.StudentUserId == userId || m.Booking.TutorUserId == userId)).ExecuteDeleteAsync();
         if (deleted != 1) return NotFound();
-        TempData["Notice"] = "Your message was removed for both participants. Copies and backups are not removed.";
+        TempData["Notice"] = "Your message was removed for both participants. Notices, copies and backups are not removed.";
         return RedirectToAction(nameof(MySent), new { beforeId });
     }
 }

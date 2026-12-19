@@ -33,4 +33,16 @@ with sqlite3.connect(':memory:') as db:
     db.execute('UPDATE BookingRequests SET Status=4 WHERE Id=1')
     assert db.execute(sql, {**args, 'user':'t', 'student':0, 'tutor':1}).rowcount == 0
     assert db.execute('SELECT SenderUserId FROM BookingMessages ORDER BY Id').fetchall() == [('s',),('t',)]
-print('PASS: synthetic booking message INSERT SQL (not EF, HTTP, privacy or concurrency)')
+    db.execute('UPDATE BookingRequests SET Status=2 WHERE Id=1')
+    db.executescript('''CREATE TABLE UserNotifications (RecipientUserId TEXT, Message TEXT);
+        CREATE TRIGGER RejectNotice BEFORE INSERT ON UserNotifications BEGIN SELECT RAISE(ABORT, 'synthetic'); END;''')
+    db.execute('SAVEPOINT send_attempt')
+    assert db.execute(sql, {**args, 'user':'t', 'student':0, 'tutor':1}).rowcount == 1
+    try:
+        db.execute('INSERT INTO UserNotifications VALUES (?, ?)', ('s', 'Generic notice'))
+        raise AssertionError('Synthetic notice failure did not occur')
+    except sqlite3.IntegrityError:
+        db.execute('ROLLBACK TO send_attempt')
+        db.execute('RELEASE send_attempt')
+    assert db.execute('SELECT count(*) FROM BookingMessages').fetchone()[0] == 2
+print('PASS: synthetic booking message INSERT and SQLite savepoint rollback (not EF, HTTP, privacy or concurrency)')
