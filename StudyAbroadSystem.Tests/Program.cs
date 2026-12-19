@@ -58,6 +58,7 @@ await Run("booking requests require current confirmed tutor eligibility", Bookin
 await Run("overlapping tutor bookings cannot both be accepted", BookingRejectsOverlap);
 await Run("student rescheduling releases acceptance and awaits review", BookingRescheduleResetsStatus);
 await Run("tutor profile visibility is controlled by its owner", TutorProfileVisibility);
+await Run("tutor directory pages retain search and eligibility", TutorDirectoryPagination);
 await Run("alumni profile defaults to private for its owner", AlumniProfileIsOwnerScoped);
 await Run("comparison includes only the current student's shortlist", ComparisonIsOwnerScoped);
 await Run("experience posts respect ownership and discoverability", ExperiencesRespectPrivacy);
@@ -1009,6 +1010,35 @@ static TutorsController Tutors(ApplicationDbContext db, string id)
         ControllerContext = new ControllerContext { HttpContext = context },
         TempData = new TempDataDictionary(context, new MemoryTempDataProvider())
     };
+}
+static async Task TutorDirectoryPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.Roles.Add(new IdentityRole { Id = "directory-tutor-role", Name = AppRoles.Tutor, NormalizedName = "TUTOR" });
+        for (var i = 0; i < 105; i++)
+        {
+            var id = $"tutor-{i:D3}";
+            db.Users.Add(new ApplicationUser { Id = id, UserName = id + "@example.invalid", EmailConfirmed = true });
+            db.UserRoles.Add(new IdentityUserRole<string> { UserId = id, RoleId = "directory-tutor-role" });
+            db.TutorProfiles.Add(new TutorProfile { UserId = id, DisplayName = "Fictional matching tutor", IsDiscoverable = true });
+        }
+        db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Hidden matching tutor", IsDiscoverable = false });
+        await db.SaveChangesAsync();
+        var controller = Tutors(db, "student-a");
+        var first = (await controller.Index("matching") as ViewResult)?.Model as TutorDirectoryPage;
+        Require(first is not null && first.Profiles.Count == 100 && first.NextAfterUserId is not null && first.Profiles.All(x => x.IsDiscoverable), "First directory page was incorrect.");
+        var older = (await controller.Index("matching", first!.NextAfterUserId) as ViewResult)?.Model as TutorDirectoryPage;
+        Require(older is not null && older.Query == "matching" && older.Profiles.Count == 5 && older.NextAfterUserId is null && older.Profiles.All(x => !first.Profiles.Any(y => y.UserId == x.UserId)), "Later directory page was inaccessible or duplicated.");
+        var hidden = (await controller.Index("Hidden") as ViewResult)?.Model as TutorDirectoryPage;
+        Require(hidden is not null && hidden.Profiles.Count == 0, "Hidden tutor appeared in search.");
+        var idToHide = older!.Profiles[0].UserId;
+        await db.TutorProfiles.Where(x => x.UserId == idToHide).ExecuteUpdateAsync(s => s.SetProperty(x => x.IsDiscoverable, false));
+        var refreshed = (await controller.Index("matching", first.NextAfterUserId) as ViewResult)?.Model as TutorDirectoryPage;
+        Require(refreshed is not null && refreshed.Profiles.Count == 4 && refreshed.Profiles.All(x => x.UserId != idToHide), "A hidden tutor remained visible after refreshing.");
+        Require(await controller.Index(null, " ") is BadRequestResult && await controller.Index(null, new string('x', 451)) is BadRequestResult, "Invalid directory cursor was accepted.");
+    }
 }
 static async Task TutorProfileVisibility()
 {
