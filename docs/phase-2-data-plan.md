@@ -51,3 +51,7 @@ The current source also proposes `TutorRateDecisions`, an append-only ledger of 
 ## Later schema proposal: inert sandbox price snapshots
 
 The current source proposes an additional `SandboxPriceSnapshots` table with restricted booking and rate-decision foreign keys, a unique opaque key, and bounded amount/rate/duration fields. This is only an inert record of server-derived fictional planning values, not a payment, entitlement, reservation or migration. Existing databases will not acquire this table via `EnsureCreated`; do not modify, reset or migrate them without a separately approved reviewed plan and verified backup. Payment lifecycle, staleness, cancellation/refund, snapshot retention and idempotency rules must be designed and tested before this table can support a payment flow.
+
+## Later schema proposal: inert sandbox payment intents
+
+Source now proposes `SandboxPaymentIntents`, with restricted booking/snapshot foreign keys and unique booking and transaction-ID indexes. No migration or existing database operation has been performed. The present conservative one-intent-per-booking rule has no release/retry mechanism and does not handle provider outcomes, callbacks, refunds or reconciliation; it is an unfinished design, not a payment system. Existing databases must not be modified without the separately approved reviewed migration plan and verified backup.

@@ -25,6 +25,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<TutorProfile> TutorProfiles => Set<TutorProfile>();
     public DbSet<TutorRateDecision> TutorRateDecisions => Set<TutorRateDecision>();
     public DbSet<SandboxPriceSnapshot> SandboxPriceSnapshots => Set<SandboxPriceSnapshot>();
+    public DbSet<SandboxPaymentIntent> SandboxPaymentIntents => Set<SandboxPaymentIntent>();
     public DbSet<BookingRequest> BookingRequests => Set<BookingRequest>();
     public DbSet<UserNotification> UserNotifications => Set<UserNotification>();
     protected override void OnModelCreating(ModelBuilder builder)
@@ -179,6 +180,14 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
                 t.HasCheckConstraint("CK_SandboxSnapshot_Rate", "[HourlyRateBdt] BETWEEN 1 AND 1000000");
                 t.HasCheckConstraint("CK_SandboxSnapshot_Amount", "[AmountPaisa] BETWEEN 1000 AND 50000000");
             });
+        });
+        builder.Entity<SandboxPaymentIntent>(entity =>
+        {
+            entity.HasIndex(x => x.BookingRequestId).IsUnique();
+            entity.HasIndex(x => x.TransactionId).IsUnique();
+            entity.HasOne(x => x.Booking).WithMany().HasForeignKey(x => x.BookingRequestId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.Snapshot).WithMany().HasForeignKey(x => x.SandboxPriceSnapshotId).OnDelete(DeleteBehavior.Restrict);
+            entity.ToTable(t => t.HasCheckConstraint("CK_SandboxIntent_TransactionId", "length([TransactionId]) BETWEEN 1 AND 30"));
         });
         builder.Entity<BookingRequest>(entity =>
         {

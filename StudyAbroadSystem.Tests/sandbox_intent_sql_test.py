@@ -1,0 +1,45 @@
+"""Run the actual intent INSERT against synthetic in-memory SQLite, not EF or a real database."""
+from pathlib import Path
+import re
+import sqlite3
+
+source = (Path(__file__).resolve().parent.parent / "StudyAbroadSystem/Services/SandboxPaymentIntentService.cs").read_text(encoding="utf-8")
+match = re.search(r'ExecuteSqlInterpolatedAsync\(\$@"(.*?)", cancellationToken\)', source, re.S)
+assert match, "intent SQL not found"
+sql = match.group(1)
+parameters = {"transactionId": "transaction", "now": "created", "snapshotKey": "snapshot",
+              "ownerId": "owner", "(int)BookingStatus.Accepted": "accepted", "nowSeconds": "now",
+              "AppRoles.Tutor": "tutor_role"}
+assert set(re.findall(r"\{([^{}]+)\}", sql)) == set(parameters), "unexpected SQL placeholders"
+sql = re.sub(r"\{([^{}]+)\}", lambda m: ":" + parameters[m.group(1)], sql)
+
+with sqlite3.connect(":memory:") as db:
+    db.executescript("""
+    CREATE TABLE BookingRequests (Id INTEGER PRIMARY KEY, StudentUserId TEXT, TutorUserId TEXT, Status INTEGER, StartUnixSeconds INTEGER, DurationMinutes INTEGER);
+    CREATE TABLE TutorRateDecisions (Id INTEGER PRIMARY KEY, TutorUserId TEXT, HourlyRateBdt INTEGER);
+    CREATE TABLE AspNetUsers (Id TEXT PRIMARY KEY, EmailConfirmed INTEGER);
+    CREATE TABLE AspNetRoles (Id TEXT PRIMARY KEY, Name TEXT);
+    CREATE TABLE AspNetUserRoles (UserId TEXT, RoleId TEXT);
+    CREATE TABLE SandboxPriceSnapshots (Id INTEGER PRIMARY KEY, SnapshotKey TEXT UNIQUE, BookingRequestId INTEGER, StudentUserId TEXT, TutorRateDecisionId INTEGER, StartUnixSeconds INTEGER, DurationMinutes INTEGER, HourlyRateBdt INTEGER, AmountPaisa INTEGER);
+    CREATE TABLE SandboxPaymentIntents (Id INTEGER PRIMARY KEY, BookingRequestId INTEGER UNIQUE, SandboxPriceSnapshotId INTEGER, TransactionId TEXT UNIQUE, CreatedAtUtc TEXT);
+    INSERT INTO AspNetUsers VALUES ('fictional-tutor', 1);
+    INSERT INTO AspNetRoles VALUES ('fictional-role', 'Tutor');
+    INSERT INTO AspNetUserRoles VALUES ('fictional-tutor', 'fictional-role');
+    INSERT INTO BookingRequests VALUES (1, 'fictional-student', 'fictional-tutor', 2, 2000, 30);
+    INSERT INTO TutorRateDecisions VALUES (1, 'fictional-tutor', 500);
+    INSERT INTO SandboxPriceSnapshots VALUES (1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 'fictional-student', 1, 2000, 30, 500, 25000);
+    INSERT INTO SandboxPriceSnapshots VALUES (2, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 1, 'fictional-student', 1, 2000, 30, 500, 25000);
+    """)
+    args = dict(transaction="fictional-transaction-1", created="fictional timestamp", snapshot="a" * 32,
+                owner="fictional-student", accepted=2, now=1000, tutor_role="Tutor")
+    assert db.execute(sql, {**args, "owner": "fictional-other"}).rowcount == 0
+    assert db.execute(sql, args).rowcount == 1
+    assert db.execute(sql, {**args, "transaction": "fictional-transaction-2"}).rowcount == 0
+    assert db.execute(sql, {**args, "transaction": "fictional-transaction-3", "snapshot": "b" * 32}).rowcount == 0
+    assert db.execute("SELECT BookingRequestId, SandboxPriceSnapshotId, TransactionId FROM SandboxPaymentIntents").fetchall() == [(1, 1, "fictional-transaction-1")]
+    db.execute("INSERT INTO BookingRequests VALUES (2, 'fictional-student', 'fictional-tutor', 2, 2000, 30)")
+    db.execute("INSERT INTO SandboxPriceSnapshots VALUES (3, ?, 2, 'fictional-student', 1, 2000, 30, 500, 25000)", ("c" * 32,))
+    db.execute("INSERT INTO TutorRateDecisions VALUES (2, 'fictional-tutor', NULL)")
+    assert db.execute(sql, {**args, "transaction": "fictional-transaction-4", "snapshot": "c" * 32}).rowcount == 0
+    assert db.execute("SELECT COUNT(*) FROM SandboxPaymentIntents").fetchone()[0] == 1
+print("PASS: synthetic in-memory intent INSERT SQL (not EF, concurrency or payment)")

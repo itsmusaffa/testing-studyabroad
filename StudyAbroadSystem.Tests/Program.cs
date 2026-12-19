@@ -38,7 +38,7 @@ await Run("admin role grant is restricted and audited", AdminGrantIsAudited);
 await Run("sandbox tutor rate decisions require eligible tutor and current version", TutorRateApproval);
 await Run("fictional sandbox estimates use current approved rates and booking ownership", SandboxQuotesAreScoped);
 await Run("sandbox validation rejects untrusted or inconsistent provider responses", SandboxValidationIsFailClosed);
-await Run("sandbox snapshots derive amount from current owned booking and approved rate", SandboxPriceSnapshotsAreScoped);
+await Run("sandbox snapshots and inert intents enforce ownership and repeat handling", SandboxPriceSnapshotsAreScoped);
 await Run("sandbox session client rejects unsafe redirects and ambiguous responses", SandboxSessionIsFailClosed);
 await Run("local FAQ returns no invented answer for unknown search", FaqUnknownReturnsEmpty);
 await Run("booking state changes require the owning tutor", BookingOwnerAndState);
@@ -496,6 +496,13 @@ static async Task SandboxPriceSnapshotsAreScoped()
         Require(key is not null, "Current owned booking could not be captured.");
         var snapshot = await db.SandboxPriceSnapshots.AsNoTracking().SingleAsync();
         Require(snapshot.SnapshotKey == key && snapshot.StudentUserId == "student-a" && snapshot.TutorRateDecisionId == rate.Id && snapshot.HourlyRateBdt == 500 && snapshot.AmountPaisa == 25000, "Snapshot did not use current server-owned values.");
+        Require(await SandboxPaymentIntentService.PrepareAsync(db, "student-b", key) is null, "Another user prepared an intent.");
+        var firstIntent = await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key);
+        var replay = await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key);
+        Require(firstIntent is not null && replay is not null && firstIntent.Id == replay.Id && firstIntent.TransactionId == replay.TransactionId, "Same snapshot did not return the same intent.");
+        var anotherKey = await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30);
+        Require(anotherKey is not null && await SandboxPaymentIntentService.PrepareAsync(db, "student-a", anotherKey) is null, "A different snapshot created a second intent for one booking.");
+        Require(await db.SandboxPaymentIntents.CountAsync() == 1, "Duplicate intents were persisted.");
         db.TutorRateDecisions.Add(new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = null }); await db.SaveChangesAsync();
         Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30) is null, "Revoked rate was captured.");
         var smallRate = new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = 1 };
@@ -505,7 +512,7 @@ static async Task SandboxPriceSnapshotsAreScoped()
         db.TutorRateDecisions.Add(restoredRate); await db.SaveChangesAsync();
         await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Cancelled));
         Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, restoredRate.Id, booking.StartUnixSeconds, 30) is null, "Cancelled booking was captured.");
-        Require(await db.SandboxPriceSnapshots.CountAsync() == 1, "Rejected requests changed stored snapshots.");
+        Require(await db.SandboxPriceSnapshots.CountAsync() == 2, "Rejected requests changed stored snapshots.");
     }
 }
 static async Task SandboxValidationIsFailClosed()

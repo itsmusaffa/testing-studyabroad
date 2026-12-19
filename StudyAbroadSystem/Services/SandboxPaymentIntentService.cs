@@ -1,0 +1,45 @@
+using Microsoft.EntityFrameworkCore;
+using StudyAbroadSystem.Data;
+using StudyAbroadSystem.Models;
+
+namespace StudyAbroadSystem.Services;
+
+// Unwired source only. An intent does not create a gateway session or mark a payment paid.
+public static class SandboxPaymentIntentService
+{
+    // Future callers must obtain ownerId from an authenticated Student principal. snapshotKey
+    // is only a lookup key, not authorization or a client-supplied amount.
+    public static async Task<SandboxPaymentIntent?> PrepareAsync(ApplicationDbContext db, string? ownerId,
+        string? snapshotKey, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(ownerId) || ownerId.Length > 450 || snapshotKey is null ||
+            snapshotKey.Length != 32 || !snapshotKey.All(Uri.IsHexDigit)) return null;
+        var transactionId = "S" + Guid.NewGuid().ToString("N")[..27];
+        var now = DateTimeOffset.UtcNow;
+        var nowSeconds = now.ToUnixTimeSeconds();
+        // One immutable intent per booking, regardless of repeated requests or different snapshots.
+        // Insert checks current state in the database; a conflicting booking is left unchanged.
+        await db.Database.ExecuteSqlInterpolatedAsync($@"INSERT INTO [SandboxPaymentIntents]
+            ([BookingRequestId], [SandboxPriceSnapshotId], [TransactionId], [CreatedAtUtc])
+            SELECT b.[Id], s.[Id], {transactionId}, {now}
+            FROM [SandboxPriceSnapshots] AS s
+            INNER JOIN [BookingRequests] AS b ON b.[Id] = s.[BookingRequestId]
+            INNER JOIN [TutorRateDecisions] AS r ON r.[Id] = s.[TutorRateDecisionId] AND r.[TutorUserId] = b.[TutorUserId]
+            INNER JOIN [AspNetUsers] AS u ON u.[Id] = b.[TutorUserId]
+            WHERE s.[SnapshotKey] = {snapshotKey} AND s.[StudentUserId] = {ownerId} AND b.[StudentUserId] = {ownerId}
+              AND b.[Status] = {(int)BookingStatus.Accepted} AND b.[StartUnixSeconds] > {nowSeconds}
+              AND b.[StartUnixSeconds] = s.[StartUnixSeconds] AND b.[DurationMinutes] = s.[DurationMinutes]
+              AND r.[Id] = (SELECT MAX(latest.[Id]) FROM [TutorRateDecisions] AS latest WHERE latest.[TutorUserId] = b.[TutorUserId])
+              AND r.[HourlyRateBdt] BETWEEN 1 AND 1000000 AND r.[HourlyRateBdt] = s.[HourlyRateBdt]
+              AND s.[AmountPaisa] = ((r.[HourlyRateBdt] * 100 * b.[DurationMinutes] + 30) / 60) AND s.[AmountPaisa] BETWEEN 1000 AND 50000000
+              AND u.[EmailConfirmed] = 1 AND EXISTS (SELECT 1 FROM [AspNetUserRoles] AS ur INNER JOIN [AspNetRoles] AS role ON role.[Id] = ur.[RoleId]
+                      WHERE ur.[UserId] = b.[TutorUserId] AND role.[Name] = {AppRoles.Tutor})
+            ON CONFLICT([BookingRequestId]) DO NOTHING", cancellationToken);
+        // A replay for the same snapshot returns the original intent. A different snapshot for
+        // this booking returns null. This lookup may return a now-stale intent after changes:
+        // never use its existence as authority to send a provider request or settle a payment.
+        return await db.SandboxPaymentIntents.AsNoTracking()
+            .Where(x => x.Snapshot.SnapshotKey == snapshotKey && x.Snapshot.StudentUserId == ownerId && x.Booking.StudentUserId == ownerId)
+            .SingleOrDefaultAsync(cancellationToken);
+    }
+}
