@@ -675,12 +675,6 @@ static Task SecurityAttributesDeclared()
     return Task.CompletedTask;
 }
 
-sealed class MemoryTempDataProvider : ITempDataProvider
-{
-    public IDictionary<string, object> LoadTempData(HttpContext context) => new Dictionary<string, object>();
-    public void SaveTempData(HttpContext context, IDictionary<string, object> values) { }
-}
-
 static async Task DashboardIsOwnerScoped()
 {
     var (connection, db) = await Setup();
@@ -736,4 +730,10 @@ static async Task PlanningCategoryFilter()
         Require(page is not null && page.Filter == PlanningCategory.TestPreparation && page.Input.Category == PlanningCategory.TestPreparation && page.Entries.Count == 1 && page.Entries[0].Title == "My test preparation", "Category filter or owner isolation failed.");
         Require(await controller.Index((PlanningCategory)999) is BadRequestResult, "Invalid category must be rejected.");
     }
+}
+
+sealed class MemoryTempDataProvider : ITempDataProvider
+{
+    public IDictionary<string, object> LoadTempData(HttpContext context) => new Dictionary<string, object>();
+    public void SaveTempData(HttpContext context, IDictionary<string, object> values) { }
 }
