@@ -78,6 +78,23 @@ public class StudentController(ApplicationDbContext db) : Controller
         return RedirectToAction(nameof(Profile));
     }
 
+    [HttpPost, ValidateAntiForgeryToken]
+    public async Task<IActionResult> DeleteProfile(int expectedRevision, bool confirm)
+    {
+        var userId = CurrentUserId;
+        if (userId is null) return Forbid();
+        if (!ModelState.IsValid || expectedRevision < 1 || !confirm) return BadRequest();
+        var deleted = await db.StudentProfiles.Where(x => x.UserId == userId && x.Revision == expectedRevision).ExecuteDeleteAsync();
+        if (deleted != 1)
+        {
+            if (!await db.StudentProfiles.AsNoTracking().AnyAsync(x => x.UserId == userId)) return NotFound();
+            TempData["Notice"] = "Your profile changed elsewhere and was not deleted. Review it before trying again.";
+            return RedirectToAction(nameof(Profile));
+        }
+        TempData["Notice"] = "Your fictional profile was deleted. Your account, other records, copies and backups were not deleted.";
+        return RedirectToAction(nameof(Profile));
+    }
+
     [HttpGet]
     public async Task<IActionResult> Shortlist()
     {

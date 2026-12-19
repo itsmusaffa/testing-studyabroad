@@ -159,6 +159,12 @@ static async Task StudentProfileRevision()
         var current = await db.StudentProfiles.AsNoTracking().SingleAsync();
         Require(current.UserId == "student-a" && current.DisplayName == "Updated" && current.StudyLevel == "Doctoral" && current.SubjectInterest is null && current.PreferredCountryId is null && current.Revision == 2, "A stale or foreign action changed the profile.");
         Require(await Controller(db, "student-b").Profile() is ViewResult { Model: StudentProfileInput { ExpectedRevision: 0, DisplayName: "" } }, "Another student's profile was returned.");
+        var universityId = await db.Universities.Select(x => x.Id).SingleAsync();
+        db.UniversityShortlistEntries.Add(new UniversityShortlistEntry { UserId = "student-a", UniversityId = universityId }); await db.SaveChangesAsync();
+        Require(await Controller(db, "student-b").DeleteProfile(2, true) is NotFoundResult && await Controller(db, "student-a").DeleteProfile(2, false) is BadRequestResult, "Another student deleted the profile or confirmation was bypassed.");
+        Require(await Controller(db, "student-a").DeleteProfile(1, true) is RedirectToActionResult && await db.StudentProfiles.AsNoTracking().AnyAsync(x => x.UserId == "student-a"), "A stale deletion removed the profile.");
+        Require(await Controller(db, "student-a").DeleteProfile(2, true) is RedirectToActionResult && !await db.StudentProfiles.AsNoTracking().AnyAsync(x => x.UserId == "student-a") && await db.UniversityShortlistEntries.AnyAsync(x => x.UserId == "student-a"), "Confirmed profile deletion failed or removed another record.");
+        Require(Attribute.IsDefined(typeof(StudentController).GetMethod("DeleteProfile")!, typeof(ValidateAntiForgeryTokenAttribute)), "Profile deletion antiforgery declaration missing.");
     }
 }
 static async Task ProfileIsOwned()

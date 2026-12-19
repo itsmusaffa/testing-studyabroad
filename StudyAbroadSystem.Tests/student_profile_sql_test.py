@@ -26,4 +26,7 @@ with sqlite3.connect(':memory:') as db:
     assert db.execute('UPDATE StudentProfiles SET DisplayName=?, Revision=Revision+1 WHERE UserId=? AND Revision=?', ('Stale', 'a', 1)).rowcount == 0
     assert db.execute('UPDATE StudentProfiles SET DisplayName=?, Revision=Revision+1 WHERE UserId=? AND Revision=?', ('Foreign', 'b', 2)).rowcount == 0
     assert db.execute('SELECT DisplayName, Revision FROM StudentProfiles WHERE UserId=?', ('a',)).fetchone() == ('Updated', 2)
+    assert db.execute('DELETE FROM StudentProfiles WHERE UserId=? AND Revision=?', ('b', 2)).rowcount == 0
+    assert db.execute('DELETE FROM StudentProfiles WHERE UserId=? AND Revision=?', ('a', 1)).rowcount == 0
+    assert db.execute('DELETE FROM StudentProfiles WHERE UserId=? AND Revision=?', ('a', 2)).rowcount == 1
 print('PASS: synthetic student profile constraints and sample revision SQL (not EF, HTTP, migration or concurrency)')
