@@ -6,6 +6,9 @@ public class SopReviewSharePage
 {
     public SopDraft Draft { get; init; } = null!;
     public IReadOnlyList<TutorProfile> Tutors { get; init; } = Array.Empty<TutorProfile>();
+    public string? TutorQuery { get; init; }
+    public string? TutorAfter { get; init; }
+    public string? NextTutorAfter { get; init; }
     public IReadOnlyList<SopReviewRequest> Requests { get; init; } = Array.Empty<SopReviewRequest>();
     public int? BeforeId { get; init; }
     public int? NextBeforeId { get; init; }
