@@ -71,6 +71,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             {
                 t.HasCheckConstraint("CK_PracticeAttempt_Label", "length(trim([Label])) BETWEEN 1 AND 100");
                 t.HasCheckConstraint("CK_PracticeAttempt_Percentage", "[Percentage] BETWEEN 0 AND 100");
+                t.HasCheckConstraint("CK_PracticeAttempt_Revision", "[Revision] >= 1");
             });
         });
         builder.Entity<PlanningEntry>(entity =>

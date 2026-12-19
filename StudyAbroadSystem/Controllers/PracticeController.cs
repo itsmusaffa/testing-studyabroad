@@ -44,7 +44,7 @@ public class PracticeController(ApplicationDbContext db) : Controller
     {
         var userId = CurrentUserId; if (userId is null) return Forbid();
         var attempt = await db.PracticeAttempts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.UserId == userId);
-        return attempt is null ? NotFound() : View(new PracticeEditInput { Id = attempt.Id, Label = attempt.Label, Percentage = attempt.Percentage, ExpectedLabel = attempt.Label, ExpectedPercentage = attempt.Percentage });
+        return attempt is null ? NotFound() : View(new PracticeEditInput { Id = attempt.Id, Label = attempt.Label, Percentage = attempt.Percentage, ExpectedRevision = attempt.Revision });
     }
     [HttpPost, ValidateAntiForgeryToken] public async Task<IActionResult> Edit(PracticeEditInput input)
     {
@@ -53,11 +53,11 @@ public class PracticeController(ApplicationDbContext db) : Controller
         input.Label = input.Label?.Trim() ?? "";
         if (input.Label.Length is 0 or > 100) ModelState.AddModelError(nameof(input.Label), "Enter a label of up to 100 characters.");
         if (!input.Percentage.HasValue || input.Percentage < 0 || input.Percentage > 100) ModelState.AddModelError(nameof(input.Percentage), "Enter a whole-number percentage from 0 to 100.");
-        if (string.IsNullOrWhiteSpace(input.ExpectedLabel) || input.ExpectedLabel.Length > 100 || !input.ExpectedPercentage.HasValue || input.ExpectedPercentage < 0 || input.ExpectedPercentage > 100)
-            ModelState.AddModelError("", "The original values are invalid. Reopen the record before saving.");
+        if (input.ExpectedRevision < 1 || input.ExpectedRevision == int.MaxValue)
+            ModelState.AddModelError("", "The record revision is invalid. Reopen the record before saving.");
         if (!ModelState.IsValid) return View(input);
-        var changed = await db.PracticeAttempts.Where(x => x.Id == input.Id && x.UserId == userId && x.Label == input.ExpectedLabel && x.Percentage == input.ExpectedPercentage!.Value)
-            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Label, input.Label).SetProperty(x => x.Percentage, input.Percentage!.Value));
+        var changed = await db.PracticeAttempts.Where(x => x.Id == input.Id && x.UserId == userId && x.Revision == input.ExpectedRevision)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Label, input.Label).SetProperty(x => x.Percentage, input.Percentage!.Value).SetProperty(x => x.Revision, x => x.Revision + 1));
         if (changed == 0)
         {
             if (!await db.PracticeAttempts.AsNoTracking().AnyAsync(x => x.Id == input.Id && x.UserId == userId)) return NotFound();
@@ -67,11 +67,11 @@ public class PracticeController(ApplicationDbContext db) : Controller
         TempData["Notice"] = "Your personal practice record was updated; it is not an official result.";
         return RedirectToAction(nameof(Index));
     }
-    [HttpPost, ValidateAntiForgeryToken] public async Task<IActionResult> Delete(int id, string? expectedLabel, int? expectedPercentage, bool confirm)
+    [HttpPost, ValidateAntiForgeryToken] public async Task<IActionResult> Delete(int id, int expectedRevision, bool confirm)
     {
         var userId = CurrentUserId; if (userId is null) return Forbid();
-        if (!ModelState.IsValid || id < 1 || string.IsNullOrWhiteSpace(expectedLabel) || expectedLabel.Length > 100 || !expectedPercentage.HasValue || expectedPercentage < 0 || expectedPercentage > 100 || !confirm) return BadRequest();
-        var deleted = await db.PracticeAttempts.Where(x => x.Id == id && x.UserId == userId && x.Label == expectedLabel && x.Percentage == expectedPercentage.Value).ExecuteDeleteAsync();
+        if (!ModelState.IsValid || id < 1 || expectedRevision < 1 || !confirm) return BadRequest();
+        var deleted = await db.PracticeAttempts.Where(x => x.Id == id && x.UserId == userId && x.Revision == expectedRevision).ExecuteDeleteAsync();
         if (deleted == 0)
         {
             if (!await db.PracticeAttempts.AsNoTracking().AnyAsync(x => x.Id == id && x.UserId == userId)) return NotFound();
