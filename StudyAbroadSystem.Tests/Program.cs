@@ -22,6 +22,7 @@ await Run("shortlist rejects another user's entry", CannotRemoveAnotherUsersEntr
 await Run("shortlist reads are owner scoped", ReadsAreOwnerScoped);
 await Run("shortlist prevents duplicate user and university pairs", DuplicateIsRejected);
 await Run("student endpoints declare authorisation and antiforgery", SecurityAttributesDeclared);
+await Run("authentication and antiforgery cookies require HTTPS", CookieSafetyOptions);
 await Run("fictional demo seed has expected records and no accounts", DemoSeedIsFictionalAndComplete);
 await Run("profile database check rejects whitespace", EmptyProfileIsRejected);
 await Run("shortlists require an existing user", MissingOwnerIsRejected);
@@ -1387,6 +1388,17 @@ static async Task RetainedMessagesArePrivate()
         Require(!await db.ConnectionMessages.AsNoTracking().AnyAsync(x => x.Id == firstPage.Messages[0].Id), "Retained message remained after deletion.");
         Require(Attribute.IsDefined(typeof(RetainedMessagesController), typeof(AuthorizeAttribute)) && Attribute.IsDefined(typeof(RetainedMessagesController).GetMethod("Delete")!, typeof(ValidateAntiForgeryTokenAttribute)), "Retained message authorization declarations are missing.");
     }
+}
+static Task CookieSafetyOptions()
+{
+    var auth = new Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions();
+    CookieSafety.ConfigureIdentity(auth);
+    Require(auth.Cookie.SecurePolicy == CookieSecurePolicy.Always && auth.Cookie.HttpOnly == true && auth.Cookie.SameSite == SameSiteMode.Lax && auth.LoginPath == "/Account/Login", "Authentication cookie policy is incomplete.");
+    Require(auth.ExpireTimeSpan == TimeSpan.FromHours(8) && auth.SlidingExpiration, "Authentication expiry settings changed.");
+    var antiforgery = new Microsoft.AspNetCore.Antiforgery.AntiforgeryOptions();
+    CookieSafety.ConfigureAntiforgery(antiforgery);
+    Require(antiforgery.Cookie.SecurePolicy == CookieSecurePolicy.Always && antiforgery.Cookie.HttpOnly == true && antiforgery.Cookie.SameSite == SameSiteMode.Lax, "Antiforgery cookie policy is incomplete.");
+    return Task.CompletedTask;
 }
 static Task SecurityAttributesDeclared()
 {

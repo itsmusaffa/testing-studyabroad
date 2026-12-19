@@ -25,15 +25,9 @@ builder.Services.Configure<DataProtectionTokenProviderOptions>(o => o.TokenLifes
 // Check security stamps on each authenticated request so role removal can invalidate
 // existing cookies on their next request. This adds a database lookup per request.
 builder.Services.Configure<SecurityStampValidatorOptions>(o => o.ValidationInterval = TimeSpan.Zero);
-builder.Services.ConfigureApplicationCookie(options =>
-{
-    options.Cookie.HttpOnly = true;
-    options.Cookie.SameSite = SameSiteMode.Lax;
-    options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
-    options.LoginPath = "/Account/Login";
-    options.ExpireTimeSpan = TimeSpan.FromHours(8);
-    options.SlidingExpiration = true;
-});
+// Both authentication and form tokens require HTTPS, including in development.
+builder.Services.ConfigureApplicationCookie(CookieSafety.ConfigureIdentity);
+builder.Services.AddAntiforgery(CookieSafety.ConfigureAntiforgery);
 builder.Services.AddControllersWithViews(options => options.Filters.Add(new Microsoft.AspNetCore.Mvc.AutoValidateAntiforgeryTokenAttribute()));
 builder.Services.AddScoped<IEmailSender, SmtpEmailSender>();
 builder.Services.AddRateLimiter(options =>
