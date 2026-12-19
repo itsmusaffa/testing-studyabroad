@@ -589,6 +589,12 @@ static async Task DocumentMetadataOwnership()
         await owner.Update(new DocumentInput { Id = record.Id, ExpectedRevision = 1, Label = "Stale label", Kind = "Sample", Status = DocumentRecordStatus.Submitted });
         var current = await db.DocumentRecords.AsNoTracking().SingleAsync();
         Require(current.Label == "Updated label" && current.Revision == 2 && current.Status == DocumentRecordStatus.Ready, "Stale edit overwrote the current record.");
+        Require(await owner.Delete(record.Id, 2, false) is BadRequestResult, "Deletion did not require confirmation.");
+        Require(await Documents(db, "student-b").Delete(record.Id, 2, true) is NotFoundResult, "Another student could delete metadata.");
+        Require(await owner.Delete(record.Id, 1, true) is RedirectToActionResult, "Stale deletion did not redirect.");
+        Require(await db.DocumentRecords.AsNoTracking().AnyAsync(x => x.Id == record.Id), "Stale or unauthorized deletion removed metadata.");
+        Require(await owner.Delete(record.Id, 2, true) is RedirectToActionResult, "Owner could not delete current metadata.");
+        Require(!await db.DocumentRecords.AsNoTracking().AnyAsync(x => x.Id == record.Id), "Confirmed deletion did not remove metadata.");
     }
 }
 static NotificationsController Notifications(ApplicationDbContext db, string id)
@@ -688,7 +694,7 @@ static Task SecurityAttributesDeclared()
     }
     var documents = typeof(DocumentsController);
     Require(documents.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Documents controller has no Student role requirement.");
-    foreach (var name in new[] { "Create", "Update" })
+    foreach (var name in new[] { "Create", "Update", "Delete" })
         Require(Attribute.IsDefined(documents.GetMethod(name)!, typeof(ValidateAntiForgeryTokenAttribute)), $"Document {name} has no antiforgery attribute.");
     var notifications = typeof(NotificationsController);
     Require(Attribute.IsDefined(notifications, typeof(AuthorizeAttribute)), "Notifications have no authorization requirement.");
