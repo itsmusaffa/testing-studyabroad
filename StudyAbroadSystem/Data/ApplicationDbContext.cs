@@ -13,6 +13,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<UniversityShortlistEntry> UniversityShortlistEntries => Set<UniversityShortlistEntry>();
     public DbSet<PlanningEntry> PlanningEntries => Set<PlanningEntry>();
     public DbSet<PracticeAttempt> PracticeAttempts => Set<PracticeAttempt>();
+    public DbSet<SopDraft> SopDrafts => Set<SopDraft>();
     public DbSet<ApplicationRecord> ApplicationRecords => Set<ApplicationRecord>();
     public DbSet<DocumentRecord> DocumentRecords => Set<DocumentRecord>();
     public DbSet<AlumniProfile> AlumniProfiles => Set<AlumniProfile>();
@@ -37,6 +38,17 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             entity.HasIndex(x => new { x.UserId, x.UniversityId }).IsUnique();
             entity.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.University).WithMany().HasForeignKey(x => x.UniversityId).OnDelete(DeleteBehavior.Restrict);
+        });
+        builder.Entity<SopDraft>(entity =>
+        {
+            entity.HasIndex(x => x.UserId);
+            entity.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_SopDraft_Title", "length(trim([Title])) BETWEEN 1 AND 150");
+                t.HasCheckConstraint("CK_SopDraft_Body", "length([Body]) <= 10000");
+                t.HasCheckConstraint("CK_SopDraft_Revision", "[Revision] >= 1");
+            });
         });
         builder.Entity<PracticeAttempt>(entity =>
         {
