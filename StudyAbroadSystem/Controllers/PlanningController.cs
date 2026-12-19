@@ -12,17 +12,20 @@ namespace StudyAbroadSystem.Controllers;
 public class PlanningController(ApplicationDbContext db) : Controller
 {
     private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
-    private async Task<PlanningPage> PageFor(string userId, PlanningInput? input = null) => new()
+    private async Task<PlanningPage> PageFor(string userId, PlanningInput? input = null, PlanningCategory? filter = null) => new()
     {
-        Input = input ?? new PlanningInput(),
-        Entries = await db.PlanningEntries.AsNoTracking().Where(x => x.UserId == userId)
+        Input = input ?? new PlanningInput { Category = filter },
+        Filter = filter,
+        Entries = await db.PlanningEntries.AsNoTracking().Where(x => x.UserId == userId && (!filter.HasValue || x.Category == filter.Value))
             .OrderByDescending(x => x.Id).Take(200).ToListAsync()
     };
 
-    [HttpGet] public async Task<IActionResult> Index()
+    [HttpGet] public async Task<IActionResult> Index(PlanningCategory? category = null)
     {
         var userId = CurrentUserId;
-        return userId is null ? Forbid() : View(await PageFor(userId));
+        if (userId is null) return Forbid();
+        if (!ModelState.IsValid || (category.HasValue && !Enum.IsDefined(category.Value))) return BadRequest();
+        return View(await PageFor(userId, filter: category));
     }
 
     [HttpPost, ValidateAntiForgeryToken]

@@ -46,6 +46,9 @@ await Run("admin verification requires a different confirmed alumni account", Al
 await Run("document metadata is owner scoped and stale edits are rejected", DocumentMetadataOwnership);
 await Run("notification inbox and read action are owner scoped", NotificationsArePrivate);
 await Run("messages require accepted connection membership and stop after disconnect", ConversationPrivacy);
+await Run("dashboard counts only the current student's records", DashboardIsOwnerScoped);
+await Run("scholarship discovery filters sample records", ScholarshipDiscoveryFilters);
+await Run("planning category filters preserve owner isolation", PlanningCategoryFilter);
 Console.WriteLine($"{total - failures.Count}/{total} checks passed.");
 if (failures.Count > 0) { foreach (var failure in failures) Console.Error.WriteLine(failure); return 1; }
 return 0;
@@ -676,4 +679,61 @@ sealed class MemoryTempDataProvider : ITempDataProvider
 {
     public IDictionary<string, object> LoadTempData(HttpContext context) => new Dictionary<string, object>();
     public void SaveTempData(HttpContext context, IDictionary<string, object> values) { }
+}
+
+static async Task DashboardIsOwnerScoped()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var university = await db.Universities.SingleAsync();
+        db.UniversityShortlistEntries.Add(new UniversityShortlistEntry { UserId = "student-a", UniversityId = university.Id });
+        db.ApplicationRecords.Add(new ApplicationRecord { UserId = "student-b", UniversityId = university.Id, ProgrammeDescription = "Sample programme" });
+        db.PlanningEntries.AddRange(
+            new PlanningEntry { UserId = "student-a", Title = "Sample task", Category = PlanningCategory.Eligibility },
+            new PlanningEntry { UserId = "student-b", Title = "Other task", Category = PlanningCategory.Eligibility });
+        await db.SaveChangesAsync();
+        var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "student-a"), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+        var controller = new DashboardController(db) { ControllerContext = new ControllerContext { HttpContext = context } };
+        var result = await controller.Index() as ViewResult;
+        var page = result?.Model as DashboardPage;
+        Require(page is not null && page.ShortlistedInstitutions == 1 && page.Applications == 0 && page.OpenPlanningItems == 1 && page.Documents == 0 && page.UnreadNotifications == 0, "Dashboard included another user's data or missed an owned record.");
+        Require(Attribute.IsDefined(typeof(DashboardController), typeof(AuthorizeAttribute)), "Dashboard authorization declaration missing.");
+    }
+}
+
+static async Task ScholarshipDiscoveryFilters()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var university = await db.Universities.Include(x => x.Country).SingleAsync();
+        db.Scholarships.AddRange(new Scholarship { Name = "Sample alpha", UniversityId = university.Id }, new Scholarship { Name = "Sample beta", UniversityId = university.Id });
+        await db.SaveChangesAsync();
+        var controller = new CatalogController(db);
+        var result = await controller.Scholarships("alpha", university.CountryId) as ViewResult;
+        var items = result?.Model as IReadOnlyList<Scholarship>;
+        Require(items is not null && items.Count == 1 && items[0].Name == "Sample alpha", "Scholarship search returned unexpected results.");
+        var empty = await controller.Scholarships("alpha", university.CountryId + 1) as ViewResult;
+        Require(empty?.Model is IReadOnlyList<Scholarship> noMatches && noMatches.Count == 0, "Country filtering failed.");
+    }
+}
+
+static async Task PlanningCategoryFilter()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.PlanningEntries.AddRange(
+            new PlanningEntry { UserId = "student-a", Title = "My test preparation", Category = PlanningCategory.TestPreparation },
+            new PlanningEntry { UserId = "student-a", Title = "My SOP reminder", Category = PlanningCategory.SopReview },
+            new PlanningEntry { UserId = "student-b", Title = "Other student's reminder", Category = PlanningCategory.TestPreparation });
+        await db.SaveChangesAsync();
+        var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "student-a"), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+        var controller = new PlanningController(db) { ControllerContext = new ControllerContext { HttpContext = context } };
+        var result = await controller.Index(PlanningCategory.TestPreparation) as ViewResult;
+        var page = result?.Model as PlanningPage;
+        Require(page is not null && page.Filter == PlanningCategory.TestPreparation && page.Input.Category == PlanningCategory.TestPreparation && page.Entries.Count == 1 && page.Entries[0].Title == "My test preparation", "Category filter or owner isolation failed.");
+        Require(await controller.Index((PlanningCategory)999) is BadRequestResult, "Invalid category must be rejected.");
+    }
 }

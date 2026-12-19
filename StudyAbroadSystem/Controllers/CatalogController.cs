@@ -21,5 +21,17 @@ public class CatalogController(ApplicationDbContext db) : Controller
         var item = await db.Universities.AsNoTracking().Include(x => x.Country).Include(x => x.Programmes).Include(x => x.Scholarships).FirstOrDefaultAsync(x => x.Id == id);
         return item is null ? NotFound() : View(item);
     }
+    [HttpGet] public async Task<IActionResult> Scholarships(string? q, int? countryId)
+    {
+        q = q?.Trim();
+        if (q?.Length > 100) q = q[..100];
+        var query = db.Scholarships.AsNoTracking().Include(x => x.University).ThenInclude(x => x.Country).AsQueryable();
+        if (!string.IsNullOrEmpty(q)) query = query.Where(x => x.Name.Contains(q) || x.University.Name.Contains(q) || x.University.Country.Name.Contains(q));
+        if (countryId.HasValue) query = query.Where(x => x.University.CountryId == countryId);
+        ViewBag.Query = q;
+        ViewBag.CountryId = countryId;
+        ViewBag.Countries = await db.Countries.AsNoTracking().OrderBy(x => x.Name).ToListAsync();
+        return View(await query.OrderBy(x => x.Name).ThenBy(x => x.Id).Take(100).ToListAsync());
+    }
     public async Task<IActionResult> Mentors() => View(await db.Mentors.AsNoTracking().OrderBy(x => x.Name).ToListAsync());
 }
