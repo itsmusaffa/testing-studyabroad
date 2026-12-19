@@ -16,7 +16,7 @@ public static class SandboxEvidenceRecorder
     {
         if (!SafeId(transactionId, 30) || !SafeId(validationId, 50)) return SandboxEvidenceResult.Rejected;
         var intent = await db.SandboxPaymentIntents.AsNoTracking().Where(x => x.TransactionId == transactionId && x.BookingRequestId == x.Snapshot.BookingRequestId)
-            .Select(x => new { x.Id, BookingId = x.BookingRequestId, SnapshotId = x.SandboxPriceSnapshotId, x.Snapshot.AmountPaisa }).SingleOrDefaultAsync(cancellationToken);
+            .Select(x => new { x.Id, BookingId = x.BookingRequestId, SnapshotId = x.SandboxPriceSnapshotId, x.Snapshot.AmountPaisa, x.Snapshot.BookingVersion }).SingleOrDefaultAsync(cancellationToken);
         if (intent is null) return SandboxEvidenceResult.Rejected;
 
         // Never trust status, amount or currency from the callback; the validator calls the
@@ -34,14 +34,14 @@ public static class SandboxEvidenceRecorder
             SELECT i.[Id], {validationId}, {now} FROM [SandboxPaymentIntents] AS i
             INNER JOIN [SandboxPriceSnapshots] AS s ON s.[Id] = i.[SandboxPriceSnapshotId] AND s.[BookingRequestId] = i.[BookingRequestId]
             WHERE i.[Id] = {intent.Id} AND i.[TransactionId] = {transactionId} AND i.[BookingRequestId] = {intent.BookingId}
-              AND s.[Id] = {intent.SnapshotId} AND s.[AmountPaisa] = {intent.AmountPaisa}
+              AND s.[Id] = {intent.SnapshotId} AND s.[AmountPaisa] = {intent.AmountPaisa} AND s.[BookingVersion] = {intent.BookingVersion}
             ON CONFLICT DO NOTHING", cancellationToken);
         if (inserted == 1) return SandboxEvidenceResult.RecordedForReview;
         // Validation occurred over a network call. Do not call a replay a duplicate if
         // the local snapshot binding changed in the meantime. This is not settlement.
         var unchanged = await db.SandboxPaymentIntents.AsNoTracking().AnyAsync(x => x.Id == intent.Id && x.TransactionId == transactionId &&
             x.BookingRequestId == intent.BookingId && x.SandboxPriceSnapshotId == intent.SnapshotId &&
-            x.Snapshot.BookingRequestId == intent.BookingId && x.Snapshot.AmountPaisa == intent.AmountPaisa, cancellationToken);
+            x.Snapshot.BookingRequestId == intent.BookingId && x.Snapshot.AmountPaisa == intent.AmountPaisa && x.Snapshot.BookingVersion == intent.BookingVersion, cancellationToken);
         if (!unchanged) return SandboxEvidenceResult.Rejected;
         var same = await db.SandboxValidationEvidence.AsNoTracking().AnyAsync(x => x.SandboxPaymentIntentId == intent.Id && x.ValidationId == validationId, cancellationToken);
         return same ? SandboxEvidenceResult.Duplicate : SandboxEvidenceResult.Conflict;

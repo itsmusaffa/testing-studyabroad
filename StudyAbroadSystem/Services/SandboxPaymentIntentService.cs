@@ -28,7 +28,7 @@ public static class SandboxPaymentIntentService
             INNER JOIN [AspNetUsers] AS u ON u.[Id] = b.[TutorUserId]
             WHERE s.[SnapshotKey] = {snapshotKey} AND s.[StudentUserId] = {ownerId} AND b.[StudentUserId] = {ownerId}
               AND b.[Status] = {(int)BookingStatus.Accepted} AND b.[StartUnixSeconds] > {nowSeconds}
-              AND b.[StartUnixSeconds] = s.[StartUnixSeconds] AND b.[DurationMinutes] = s.[DurationMinutes]
+              AND b.[StartUnixSeconds] = s.[StartUnixSeconds] AND b.[DurationMinutes] = s.[DurationMinutes] AND b.[ConversationVersion] = s.[BookingVersion]
               AND r.[Id] = (SELECT MAX(latest.[Id]) FROM [TutorRateDecisions] AS latest WHERE latest.[TutorUserId] = b.[TutorUserId])
               AND r.[HourlyRateBdt] BETWEEN 1 AND 1000000 AND r.[HourlyRateBdt] = s.[HourlyRateBdt]
               AND s.[AmountPaisa] = ((r.[HourlyRateBdt] * 100 * b.[DurationMinutes] + 30) / 60) AND s.[AmountPaisa] BETWEEN 1000 AND 50000000
@@ -46,7 +46,7 @@ public static class SandboxPaymentIntentService
             INNER JOIN [AspNetUsers] AS u ON u.[Id] = b.[TutorUserId]
             WHERE s.[SnapshotKey] = {snapshotKey} AND s.[StudentUserId] = {ownerId} AND b.[StudentUserId] = {ownerId}
               AND b.[Status] = {(int)BookingStatus.Accepted} AND b.[StartUnixSeconds] > {lookupSeconds}
-              AND b.[StartUnixSeconds] = s.[StartUnixSeconds] AND b.[DurationMinutes] = s.[DurationMinutes]
+              AND b.[StartUnixSeconds] = s.[StartUnixSeconds] AND b.[DurationMinutes] = s.[DurationMinutes] AND b.[ConversationVersion] = s.[BookingVersion]
               AND r.[Id] = (SELECT MAX(latest.[Id]) FROM [TutorRateDecisions] AS latest WHERE latest.[TutorUserId] = b.[TutorUserId])
               AND r.[HourlyRateBdt] BETWEEN 1 AND 1000000 AND r.[HourlyRateBdt] = s.[HourlyRateBdt]
               AND s.[AmountPaisa] = ((r.[HourlyRateBdt] * 100 * b.[DurationMinutes] + 30) / 60) AND s.[AmountPaisa] BETWEEN 1000 AND 50000000

@@ -22,20 +22,20 @@ lookup = re.sub(r"\{([^{}]+)\}", lambda m: ":" + lookup_parameters[m.group(1)], 
 
 with sqlite3.connect(":memory:") as db:
     db.executescript("""
-    CREATE TABLE BookingRequests (Id INTEGER PRIMARY KEY, StudentUserId TEXT, TutorUserId TEXT, Status INTEGER, StartUnixSeconds INTEGER, DurationMinutes INTEGER);
+    CREATE TABLE BookingRequests (Id INTEGER PRIMARY KEY, StudentUserId TEXT, TutorUserId TEXT, Status INTEGER, StartUnixSeconds INTEGER, DurationMinutes INTEGER, ConversationVersion INTEGER);
     CREATE TABLE TutorRateDecisions (Id INTEGER PRIMARY KEY, TutorUserId TEXT, HourlyRateBdt INTEGER);
     CREATE TABLE AspNetUsers (Id TEXT PRIMARY KEY, EmailConfirmed INTEGER);
     CREATE TABLE AspNetRoles (Id TEXT PRIMARY KEY, Name TEXT);
     CREATE TABLE AspNetUserRoles (UserId TEXT, RoleId TEXT);
-    CREATE TABLE SandboxPriceSnapshots (Id INTEGER PRIMARY KEY, SnapshotKey TEXT UNIQUE, BookingRequestId INTEGER, StudentUserId TEXT, TutorRateDecisionId INTEGER, StartUnixSeconds INTEGER, DurationMinutes INTEGER, HourlyRateBdt INTEGER, AmountPaisa INTEGER);
+    CREATE TABLE SandboxPriceSnapshots (Id INTEGER PRIMARY KEY, SnapshotKey TEXT UNIQUE, BookingRequestId INTEGER, BookingVersion INTEGER, StudentUserId TEXT, TutorRateDecisionId INTEGER, StartUnixSeconds INTEGER, DurationMinutes INTEGER, HourlyRateBdt INTEGER, AmountPaisa INTEGER);
     CREATE TABLE SandboxPaymentIntents (Id INTEGER PRIMARY KEY, BookingRequestId INTEGER UNIQUE, SandboxPriceSnapshotId INTEGER, TransactionId TEXT UNIQUE, CreatedAtUtc TEXT);
     INSERT INTO AspNetUsers VALUES ('fictional-tutor', 1);
     INSERT INTO AspNetRoles VALUES ('fictional-role', 'Tutor');
     INSERT INTO AspNetUserRoles VALUES ('fictional-tutor', 'fictional-role');
-    INSERT INTO BookingRequests VALUES (1, 'fictional-student', 'fictional-tutor', 2, 2000, 30);
+    INSERT INTO BookingRequests VALUES (1, 'fictional-student', 'fictional-tutor', 2, 2000, 30, 1);
     INSERT INTO TutorRateDecisions VALUES (1, 'fictional-tutor', 500);
-    INSERT INTO SandboxPriceSnapshots VALUES (1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 'fictional-student', 1, 2000, 30, 500, 25000);
-    INSERT INTO SandboxPriceSnapshots VALUES (2, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 1, 'fictional-student', 1, 2000, 30, 500, 25000);
+    INSERT INTO SandboxPriceSnapshots VALUES (1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 1, 'fictional-student', 1, 2000, 30, 500, 25000);
+    INSERT INTO SandboxPriceSnapshots VALUES (2, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 1, 1, 'fictional-student', 1, 2000, 30, 500, 25000);
     """)
     args = dict(transaction="fictional-transaction-1", created="fictional timestamp", snapshot="a" * 32,
                 owner="fictional-student", accepted=2, now=1000, tutor_role="Tutor")
@@ -60,8 +60,20 @@ with sqlite3.connect(":memory:") as db:
     db.execute("INSERT INTO AspNetUserRoles VALUES ('fictional-tutor', 'fictional-role')")
     assert not db.execute(lookup, {**args, "now": 2000}).fetchall()
     assert len(db.execute(lookup, args).fetchall()) == 1
-    db.execute("INSERT INTO BookingRequests VALUES (2, 'fictional-student', 'fictional-tutor', 2, 2000, 30)")
-    db.execute("INSERT INTO SandboxPriceSnapshots VALUES (3, ?, 2, 'fictional-student', 1, 2000, 30, 500, 25000)", ("c" * 32,))
+    db.execute("UPDATE BookingRequests SET ConversationVersion=2 WHERE Id=1")
+    assert not db.execute(lookup, args).fetchall()
+    db.execute("UPDATE BookingRequests SET ConversationVersion=1 WHERE Id=1")
+    # An insert for a different booking must also reject an old version before any intent exists.
+    db.execute("SAVEPOINT stale_insert")
+    db.execute("INSERT INTO BookingRequests VALUES (3, 'fictional-student', 'fictional-tutor', 2, 2000, 30, 2)")
+    db.execute("INSERT INTO SandboxPriceSnapshots VALUES (4, ?, 3, 1, 'fictional-student', 1, 2000, 30, 500, 25000)", ("d" * 32,))
+    assert db.execute(sql, {**args, "transaction": "fictional-transaction-5", "snapshot": "d" * 32}).rowcount == 0
+    db.execute("UPDATE BookingRequests SET ConversationVersion=1 WHERE Id=3")
+    assert db.execute(sql, {**args, "transaction": "fictional-transaction-5", "snapshot": "d" * 32}).rowcount == 1
+    db.execute("ROLLBACK TO stale_insert")
+    db.execute("RELEASE stale_insert")
+    db.execute("INSERT INTO BookingRequests VALUES (2, 'fictional-student', 'fictional-tutor', 2, 2000, 30, 1)")
+    db.execute("INSERT INTO SandboxPriceSnapshots VALUES (3, ?, 2, 1, 'fictional-student', 1, 2000, 30, 500, 25000)", ("c" * 32,))
     db.execute("INSERT INTO TutorRateDecisions VALUES (2, 'fictional-tutor', NULL)")
     assert not db.execute(lookup, args).fetchall()
     assert db.execute(sql, {**args, "transaction": "fictional-transaction-4", "snapshot": "c" * 32}).rowcount == 0

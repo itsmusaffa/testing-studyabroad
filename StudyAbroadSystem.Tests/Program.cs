@@ -801,17 +801,17 @@ static async Task SandboxPriceSnapshotsAreScoped()
         var booking = new BookingRequest { StudentUserId = "student-a", TutorUserId = tutor.Id, Status = BookingStatus.Accepted, StartUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 7200, DurationMinutes = 30 };
         var rate = new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = 500 };
         db.BookingRequests.Add(booking); db.TutorRateDecisions.Add(rate); await db.SaveChangesAsync();
-        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-b", booking.Id, rate.Id, booking.StartUnixSeconds, 30) is null, "A different user captured a snapshot.");
-        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 31) is null, "Stale booking duration was accepted.");
-        var key = await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30);
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-b", booking.Id, rate.Id, booking.StartUnixSeconds, 30, 1) is null, "A different user captured a snapshot.");
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 31, 1) is null, "Stale booking duration was accepted.");
+        var key = await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30, 1);
         Require(key is not null, "Current owned booking could not be captured.");
         var snapshot = await db.SandboxPriceSnapshots.AsNoTracking().SingleAsync();
-        Require(snapshot.SnapshotKey == key && snapshot.StudentUserId == "student-a" && snapshot.TutorRateDecisionId == rate.Id && snapshot.HourlyRateBdt == 500 && snapshot.AmountPaisa == 25000, "Snapshot did not use current server-owned values.");
+        Require(snapshot.SnapshotKey == key && snapshot.StudentUserId == "student-a" && snapshot.TutorRateDecisionId == rate.Id && snapshot.HourlyRateBdt == 500 && snapshot.AmountPaisa == 25000 && snapshot.BookingVersion == 1, "Snapshot did not use current server-owned values.");
         Require(await SandboxPaymentIntentService.PrepareAsync(db, "student-b", key) is null, "Another user prepared an intent.");
         var firstIntent = await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key);
         var replay = await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key);
         Require(firstIntent is not null && replay is not null && firstIntent.Id == replay.Id && firstIntent.TransactionId == replay.TransactionId, "Same snapshot did not return the same intent.");
-        var anotherKey = await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30);
+        var anotherKey = await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30, 1);
         Require(anotherKey is not null && await SandboxPaymentIntentService.PrepareAsync(db, "student-a", anotherKey) is null, "A different snapshot created a second intent for one booking.");
         Require(await db.SandboxPaymentIntents.CountAsync() == 1, "Duplicate intents were persisted.");
         await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Cancelled));
@@ -844,16 +844,22 @@ static async Task SandboxPriceSnapshotsAreScoped()
         Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.Duplicate, "Duplicate evidence was not idempotent.");
         handler.Body = Payload("OTHER-VAL");
         Require(await Record("OTHER-VAL") == SandboxEvidenceResult.Conflict && await db.SandboxValidationEvidence.CountAsync() == 1, "Conflicting validation created evidence.");
+        // Simulate a reschedule that returns to the same visible time and duration.
+        await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.ConversationVersion, 2));
+        Require(await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key) is null, "Snapshot replay survived a booking-version change.");
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30, 1) is null, "Stale booking version captured a snapshot.");
+        // Reset only in this isolated synthetic fixture to continue independent rate checks.
+        await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.ConversationVersion, 1));
         db.TutorRateDecisions.Add(new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = null }); await db.SaveChangesAsync();
         Require(await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key) is null, "Revoked rate returned a stale intent.");
-        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30) is null, "Revoked rate was captured.");
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30, 1) is null, "Revoked rate was captured.");
         var smallRate = new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = 1 };
         db.TutorRateDecisions.Add(smallRate); await db.SaveChangesAsync();
-        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, smallRate.Id, booking.StartUnixSeconds, 30) is null, "Below-sandbox-minimum amount was captured.");
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, smallRate.Id, booking.StartUnixSeconds, 30, 1) is null, "Below-sandbox-minimum amount was captured.");
         var restoredRate = new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = 500 };
         db.TutorRateDecisions.Add(restoredRate); await db.SaveChangesAsync();
         await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Cancelled));
-        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, restoredRate.Id, booking.StartUnixSeconds, 30) is null, "Cancelled booking was captured.");
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, restoredRate.Id, booking.StartUnixSeconds, 30, 1) is null, "Cancelled booking was captured.");
         Require(await db.SandboxPriceSnapshots.CountAsync() == 2, "Rejected requests changed stored snapshots.");
     }
 }
@@ -895,8 +901,16 @@ static async Task SandboxValidationIsFailClosed()
     Require(await Validate() == SandboxValidationResult.Rejected, "Duplicate JSON field was accepted.");
     handler.Body = ok.Replace("\"status\":\"VALID\"", "\"status\":\"VALID\",\"STATUS\":\"FAILED\"");
     Require(await Validate() == SandboxValidationResult.Rejected, "Case-variant validation status was accepted.");
-    handler.Body = ok.Replace("\"risk_level\":\"0\"", "\"risk_level\":0");
-    Require(await Validate() == SandboxValidationResult.Review, "Non-string risk level was accepted.");
+    handler.Body = ok.Replace("\"risk_level\":\"0\"", "\"risk_level\":0").Replace("\"currency_amount\":\"12.34\"", "\"currency_amount\":12.34").Replace("\"amount\":\"12.34\"", "\"amount\":12.34");
+    Require(await Validate() == SandboxValidationResult.Matches, "Matching numeric synthetic amount or low risk was rejected.");
+    handler.Body = ok.Replace("\"risk_level\":\"0\"", "\"risk_level\":1");
+    Require(await Validate() == SandboxValidationResult.Review, "Numeric high risk was accepted.");
+    handler.Body = ok.Replace("\"currency_amount\":\"12.34\"", "\"currency_amount\":12.35");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Different numeric amount matched.");
+    handler.Body = ok.Replace("\"amount\":\"12.34\"", "\"amount\":12.35");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Different numeric base amount matched.");
+    handler.Body = ok.Replace("\"risk_level\":\"0\"", "\"risk_level\":null");
+    Require(await Validate() == SandboxValidationResult.Review, "Unknown risk was accepted.");
     handler.Body = ok.Replace("\"currency_amount\":\"12.34\"", "\"currency_amount\":\"12.34\",\"CURRENCY_AMOUNT\":\"999.00\"");
     Require(await Validate() == SandboxValidationResult.Rejected, "Case-variant validation amount was accepted.");
     handler.Body = "not json";
