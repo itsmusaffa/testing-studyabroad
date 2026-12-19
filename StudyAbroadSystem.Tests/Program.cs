@@ -49,6 +49,7 @@ await Run("messages require accepted connection membership and stop after discon
 await Run("dashboard counts only the current student's records", DashboardIsOwnerScoped);
 await Run("scholarship discovery filters sample records", ScholarshipDiscoveryFilters);
 await Run("planning category filters preserve owner isolation", PlanningCategoryFilter);
+await Run("programme discovery combines search, destination and level filters", ProgrammeDiscoveryFilters);
 Console.WriteLine($"{total - failures.Count}/{total} checks passed.");
 if (failures.Count > 0) { foreach (var failure in failures) Console.Error.WriteLine(failure); return 1; }
 return 0;
@@ -729,6 +730,27 @@ static async Task PlanningCategoryFilter()
         var page = result?.Model as PlanningPage;
         Require(page is not null && page.Filter == PlanningCategory.TestPreparation && page.Input.Category == PlanningCategory.TestPreparation && page.Entries.Count == 1 && page.Entries[0].Title == "My test preparation", "Category filter or owner isolation failed.");
         Require(await controller.Index((PlanningCategory)999) is BadRequestResult, "Invalid category must be rejected.");
+    }
+}
+
+static async Task ProgrammeDiscoveryFilters()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var university = await db.Universities.SingleAsync();
+        db.Programmes.AddRange(
+            new Programme { Name = "Sample computing", Level = "Undergraduate", UniversityId = university.Id },
+            new Programme { Name = "Sample computing", Level = "Postgraduate", UniversityId = university.Id },
+            new Programme { Name = "Sample business", Level = "Undergraduate", UniversityId = university.Id });
+        await db.SaveChangesAsync();
+        var controller = new CatalogController(db);
+        var result = await controller.Programmes("computing", university.CountryId, "Undergraduate") as ViewResult;
+        var matches = result?.Model as IReadOnlyList<Programme>;
+        Require(matches is not null && matches.Count == 1 && matches[0].Level == "Undergraduate", "Combined filters returned unexpected results.");
+        var empty = await controller.Programmes("computing", university.CountryId + 1, null) as ViewResult;
+        Require(empty?.Model is IReadOnlyList<Programme> noMatches && noMatches.Count == 0, "Destination filter failed.");
+        Require(await controller.Programmes(null, null, new string('x', 81)) is BadRequestResult, "Oversized level must be rejected.");
     }
 }
 
