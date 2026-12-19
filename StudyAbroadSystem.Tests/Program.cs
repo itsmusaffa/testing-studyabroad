@@ -999,10 +999,18 @@ static async Task TutorProfileVisibility()
     await using (connection) await using (db)
     {
         var controller = Tutors(db, "student-b");
-        var result = await controller.Profile(new TutorProfileInput { DisplayName = "  Fictional tutor  ", IsDiscoverable = false });
+        var input = new TutorProfileInput { DisplayName = "  Fictional tutor  ", IsDiscoverable = false };
+        Require(await controller.Profile(input) is ForbidResult, "Unconfirmed user without role saved tutor profile.");
+        (await db.Users.SingleAsync(x => x.Id == "student-b")).EmailConfirmed = true;
+        db.Roles.Add(new IdentityRole { Id = "tutor-profile-role", Name = AppRoles.Tutor, NormalizedName = "TUTOR" });
+        db.UserRoles.Add(new IdentityUserRole<string> { UserId = "student-b", RoleId = "tutor-profile-role" }); await db.SaveChangesAsync();
+        var result = await controller.Profile(input);
         Require(result is RedirectToActionResult, "Tutor profile did not save.");
         var item = await db.TutorProfiles.AsNoTracking().SingleAsync();
         Require(item.UserId == "student-b" && item.DisplayName == "Fictional tutor" && !item.IsDiscoverable, "Tutor owner or privacy setting is wrong.");
+        await db.UserRoles.Where(x => x.UserId == "student-b" && x.RoleId == "tutor-profile-role").ExecuteDeleteAsync();
+        Require(await controller.Profile(new TutorProfileInput { DisplayName = "Stale request", IsDiscoverable = true }) is ForbidResult, "Removed tutor role restored profile visibility.");
+        Require(!(await db.TutorProfiles.AsNoTracking().SingleAsync()).IsDiscoverable, "Stale tutor request changed privacy.");
         var directory = await Tutors(db, "student-a").Index(null) as ViewResult;
         Require(directory?.Model is TutorDirectoryPage page && page.Profiles.Count == 0, "A hidden tutor appeared in directory.");
     }
@@ -1012,10 +1020,20 @@ static async Task AlumniProfileIsOwnerScoped()
     var (connection, db) = await Setup();
     await using (connection) await using (db)
     {
-        var result = await Alumni(db, "student-b", AppRoles.Alumni).Profile(new AlumniProfileInput { DisplayName = "  Fictional alumni  " });
-        Require(result is RedirectToActionResult, "Alumni profile did not save.");
+        var controller = Alumni(db, "student-b", AppRoles.Alumni);
+        var input = new AlumniProfileInput { DisplayName = "  Fictional alumni  " };
+        Require(await controller.Profile(input) is ForbidResult, "Unconfirmed user without role saved alumni profile.");
+        (await db.Users.SingleAsync(x => x.Id == "student-b")).EmailConfirmed = true;
+        db.Roles.Add(new IdentityRole { Id = "alumni-profile-role", Name = AppRoles.Alumni, NormalizedName = "ALUMNI" });
+        db.UserRoles.Add(new IdentityUserRole<string> { UserId = "student-b", RoleId = "alumni-profile-role" }); await db.SaveChangesAsync();
+        Require(await controller.Profile(input) is RedirectToActionResult, "Alumni profile did not save.");
         var item = await db.AlumniProfiles.AsNoTracking().SingleAsync();
-        Require(item.UserId == "student-b" && item.DisplayName == "Fictional alumni" && !item.IsDiscoverable, "Alumni owner or default privacy is wrong.");
+        Require(item.UserId == "student-b" && item.DisplayName == "Fictional alumni" && !item.IsDiscoverable && !item.IsVerifiedByAdmin, "Alumni owner or default privacy is wrong.");
+        await db.AlumniProfiles.Where(x => x.UserId == "student-b").ExecuteUpdateAsync(s => s.SetProperty(x => x.IsVerifiedByAdmin, true));
+        Require(await controller.Profile(new AlumniProfileInput { DisplayName = "Edited fictional alumni" }) is RedirectToActionResult && (await db.AlumniProfiles.AsNoTracking().SingleAsync()).IsVerifiedByAdmin, "Profile edit changed admin verification.");
+        await db.UserRoles.Where(x => x.UserId == "student-b" && x.RoleId == "alumni-profile-role").ExecuteDeleteAsync();
+        Require(await controller.Profile(new AlumniProfileInput { DisplayName = "Stale request", IsDiscoverable = true }) is ForbidResult, "Removed alumni role restored profile visibility.");
+        Require(!(await db.AlumniProfiles.AsNoTracking().SingleAsync()).IsDiscoverable, "Stale alumni request changed privacy.");
     }
 }
 static async Task ComparisonIsOwnerScoped()

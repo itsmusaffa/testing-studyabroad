@@ -49,10 +49,18 @@ public class AlumniController(ApplicationDbContext db) : Controller
         if (input.DisplayName.Length is 0 or > 100) ModelState.AddModelError(nameof(input.DisplayName), "Enter a display name of up to 100 characters.");
         if (input.Introduction?.Length > 500) ModelState.AddModelError(nameof(input.Introduction), "Introduction must be no more than 500 characters.");
         if (!ModelState.IsValid) return View(input);
-        var profile = await db.AlumniProfiles.SingleOrDefaultAsync(x => x.UserId == id);
-        if (profile is null) { profile = new AlumniProfile { UserId = id }; db.AlumniProfiles.Add(profile); }
-        profile.DisplayName = input.DisplayName; profile.Introduction = input.Introduction; profile.IsDiscoverable = input.IsDiscoverable;
-        await db.SaveChangesAsync(); TempData["Notice"] = "Your alumni profile was saved."; return RedirectToAction(nameof(Profile));
+        // Do not let an in-flight stale role claim restore visibility after role removal.
+        // The administrator verification flag is never set by this profile write.
+        var changed = await db.Database.ExecuteSqlInterpolatedAsync($@"INSERT INTO [AlumniProfiles]
+            ([UserId], [DisplayName], [Introduction], [IsDiscoverable], [IsVerifiedByAdmin])
+            SELECT u.[Id], {input.DisplayName}, {input.Introduction}, {input.IsDiscoverable}, 0
+            FROM [AspNetUsers] AS u WHERE u.[Id] = {id} AND u.[EmailConfirmed] = 1
+              AND EXISTS (SELECT 1 FROM [AspNetUserRoles] AS ur INNER JOIN [AspNetRoles] AS r ON r.[Id] = ur.[RoleId]
+                          WHERE ur.[UserId] = u.[Id] AND r.[Name] = {AppRoles.Alumni})
+            ON CONFLICT([UserId]) DO UPDATE SET [DisplayName] = excluded.[DisplayName], [Introduction] = excluded.[Introduction],
+                [IsDiscoverable] = excluded.[IsDiscoverable]");
+        if (changed != 1) return Forbid();
+        TempData["Notice"] = "Your alumni profile was saved."; return RedirectToAction(nameof(Profile));
     }
     [HttpPost, Authorize(Roles = AppRoles.Student), ValidateAntiForgeryToken] public async Task<IActionResult> RequestConnection(string alumniUserId)
     {

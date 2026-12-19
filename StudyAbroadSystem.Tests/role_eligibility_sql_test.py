@@ -7,7 +7,8 @@ root = Path(__file__).resolve().parent.parent
 
 def sql_from(name, mapping):
     source = (root / f"StudyAbroadSystem/Controllers/{name}Controller.cs").read_text(encoding="utf-8")
-    match = re.search(r'ExecuteSqlInterpolatedAsync\(\$@"(.*?)"\)', source, re.S)
+    table = 'BookingRequests' if name == 'Bookings' else 'ConnectRequests'
+    match = re.search(r'ExecuteSqlInterpolatedAsync\(\$@"(INSERT INTO \[' + table + r'\].*?)"\)', source, re.S)
     assert match, f"{name} request SQL not found"
     sql = match.group(1)
     assert set(re.findall(r"\{([^{}]+)\}", sql)) == set(mapping), "unexpected SQL placeholders"
