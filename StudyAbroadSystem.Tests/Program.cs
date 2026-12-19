@@ -778,9 +778,14 @@ static async Task PlanningEditOwnership()
         var owner = AsUser(db, "student-a");
         Require(await owner.Edit(new PlanningEditInput { Id = entry.Id, Title = " ", Category = PlanningCategory.SopReview }) is ViewResult, "Blank title was accepted.");
         owner.ModelState.Clear();
-        Require(await owner.Edit(new PlanningEditInput { Id = entry.Id, Title = " Updated ", Category = PlanningCategory.SopReview, Notes = " Note " }) is RedirectToActionResult, "Owner update failed.");
+        var originalTimestamp = entry.UpdatedAtUtc;
+        Require(await owner.Edit(new PlanningEditInput { Id = entry.Id, Title = " Updated ", Category = PlanningCategory.SopReview, Notes = " Note ", ExpectedUpdatedAtUtc = originalTimestamp }) is RedirectToActionResult, "Owner update failed.");
         var updated = await db.PlanningEntries.AsNoTracking().SingleAsync();
         Require(updated.UserId == "student-a" && updated.Title == "Updated" && updated.Notes == "Note" && updated.Category == PlanningCategory.SopReview, "Owner update is incorrect.");
+        owner.ModelState.Clear();
+        var stale = await owner.Edit(new PlanningEditInput { Id = entry.Id, Title = "Stale", Category = PlanningCategory.Eligibility, ExpectedUpdatedAtUtc = originalTimestamp });
+        Require(stale is ViewResult && !owner.ModelState.IsValid, "Stale edit was not rejected.");
+        Require((await db.PlanningEntries.AsNoTracking().SingleAsync()).Title == "Updated", "Stale edit overwrote the newer value.");
         Require(Attribute.IsDefined(typeof(PlanningController).GetMethod("Edit", [typeof(PlanningEditInput)])!, typeof(ValidateAntiForgeryTokenAttribute)), "Edit POST has no antiforgery declaration.");
     }
 }

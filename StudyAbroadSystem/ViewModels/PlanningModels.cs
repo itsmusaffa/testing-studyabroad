@@ -10,6 +10,7 @@ public class PlanningInput
 public class PlanningEditInput : PlanningInput
 {
     [Range(1, int.MaxValue)] public int Id { get; set; }
+    [Required] public DateTimeOffset? ExpectedUpdatedAtUtc { get; set; }
 }
 public class PlanningPage
 {
