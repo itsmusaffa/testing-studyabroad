@@ -7,6 +7,14 @@ public class SopReviewSharePage
     public SopDraft Draft { get; init; } = null!;
     public IReadOnlyList<TutorProfile> Tutors { get; init; } = Array.Empty<TutorProfile>();
     public IReadOnlyList<SopReviewRequest> Requests { get; init; } = Array.Empty<SopReviewRequest>();
+    public int? BeforeId { get; init; }
+    public int? NextBeforeId { get; init; }
+}
+public class SopReviewInboxPage
+{
+    public IReadOnlyList<SopReviewInboxItem> Requests { get; init; } = Array.Empty<SopReviewInboxItem>();
+    public int? BeforeId { get; init; }
+    public int? NextBeforeId { get; init; }
 }
 public class SopReviewInboxItem
 {

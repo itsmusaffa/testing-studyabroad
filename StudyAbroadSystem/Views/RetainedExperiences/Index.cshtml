@@ -1,0 +1,22 @@
+@model RetainedExperiencePage
+@{ ViewData["Title"] = "Your retained experiences"; }
+<section class="page-heading"><div class="shell"><div class="eyebrow"><span></span> CONTENT PRIVACY</div><h1>Your retained <em>experiences.</em></h1><p>You can review and delete your own posts here while signed in, even if your Alumni role has been removed. Use fictional data only.</p></div></section>
+<section class="shell section">
+    @if (TempData["Notice"] is string notice) { <p role="status">@notice</p> }
+    <nav aria-label="Your experience pages">
+        @if (Model.NextBeforeId.HasValue) { <a asp-action="Index" asp-route-beforeId="@Model.NextBeforeId">Older posts</a> }
+        @if (Model.BeforeId.HasValue) { <a asp-action="Index">Latest posts</a> }
+    </nav>
+    @if (Model.Posts.Count == 0) { <p class="empty">No posts on this page.</p> }
+    @foreach (var post in Model.Posts)
+    {
+        <article class="detail-row"><div><h2>@post.Title</h2><p class="preserve-lines">@post.Body</p>
+            <details><summary>Delete your experience</summary><p>This cannot be undone here and does not remove copies or backups.</p>
+                <form asp-action="Delete" method="post"><input type="hidden" name="id" value="@post.Id" /><input type="hidden" name="expectedUpdatedAtUtc" value="@(post.UpdatedAtUtc.ToString("O", System.Globalization.CultureInfo.InvariantCulture))" />@if (Model.BeforeId.HasValue) { <input type="hidden" name="beforeId" value="@Model.BeforeId" /> }
+                    <label for="retained-experience-@post.Id"><input type="checkbox" id="retained-experience-@post.Id" name="confirm" value="true" required /> I want to delete this experience.</label><button class="button small" type="submit">Delete experience</button>
+                </form>
+            </details>
+        </div></article>
+    }
+    <p class="muted">Showing up to 100 of your posts per page. Editing and publishing still require the Alumni role.</p>
+</section>

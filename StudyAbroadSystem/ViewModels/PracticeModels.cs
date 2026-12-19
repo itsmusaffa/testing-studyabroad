@@ -17,4 +17,6 @@ public class PracticePage
 {
     public PracticeInput Input { get; init; } = new();
     public IReadOnlyList<PracticeAttempt> Attempts { get; init; } = Array.Empty<PracticeAttempt>();
+    public int? BeforeId { get; init; }
+    public int? NextBeforeId { get; init; }
 }

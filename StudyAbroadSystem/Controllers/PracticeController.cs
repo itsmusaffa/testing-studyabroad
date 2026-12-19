@@ -13,17 +13,22 @@ namespace StudyAbroadSystem.Controllers;
 public class PracticeController(ApplicationDbContext db) : Controller
 {
     private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
-    private async Task<PracticePage> PageFor(string userId, PracticeInput? input = null) => new()
+    private async Task<PracticePage> PageFor(string userId, PracticeInput? input = null, int? beforeId = null)
     {
-        Input = input ?? new PracticeInput(),
-        Attempts = await db.PracticeAttempts.AsNoTracking().Where(x => x.UserId == userId)
-            .OrderByDescending(x => x.Id).Take(200).ToListAsync()
-    };
+        var query = db.PracticeAttempts.AsNoTracking().Where(x => x.UserId == userId);
+        if (beforeId.HasValue) query = query.Where(x => x.Id < beforeId.Value);
+        var attempts = await query.OrderByDescending(x => x.Id).Take(201).ToListAsync();
+        var hasMore = attempts.Count > 200;
+        if (hasMore) attempts.RemoveAt(200);
+        return new PracticePage { Input = input ?? new PracticeInput(), Attempts = attempts, BeforeId = beforeId,
+            NextBeforeId = hasMore ? attempts[^1].Id : null };
+    }
 
-    [HttpGet] public async Task<IActionResult> Index()
+    [HttpGet] public async Task<IActionResult> Index(int? beforeId = null)
     {
-        var userId = CurrentUserId;
-        return userId is null ? Forbid() : View(await PageFor(userId));
+        var userId = CurrentUserId; if (userId is null) return Forbid();
+        if (!ModelState.IsValid || (beforeId.HasValue && beforeId.Value < 1)) return BadRequest();
+        return View(await PageFor(userId, beforeId: beforeId));
     }
 
     [HttpPost, ValidateAntiForgeryToken] public async Task<IActionResult> Create(PracticeInput input)

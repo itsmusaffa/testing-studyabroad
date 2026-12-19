@@ -89,7 +89,9 @@ public sealed class SandboxSessionClient : IDisposable
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return new(SandboxSessionOutcome.Unknown);
-            var names = new HashSet<string>(StringComparer.Ordinal);
+            // Reject case-variant duplicate fields as ambiguous too. Required names remain
+            // case-sensitive below until the provider contract is independently verified.
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var property in root.EnumerateObject()) if (!names.Add(property.Name)) return new(SandboxSessionOutcome.Unknown);
             if (!Text(root, "status", out var status) || status != "SUCCESS" ||
                 !Text(root, "sessionkey", out var sessionKey) || !SafeId(sessionKey, 128) ||

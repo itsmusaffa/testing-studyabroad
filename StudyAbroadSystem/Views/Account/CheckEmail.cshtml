@@ -1,2 +1,2 @@
 @{ ViewData["Title"] = "Check your email"; }
-<section class="auth-section"><div class="auth-card"><h1>Check your <em>inbox.</em></h1><p>If registration was possible, a confirmation email may be sent. Email delivery depends on the server configuration.</p><a asp-action="Login">Return to sign in →</a></div></section>
+<section class="auth-section"><div class="auth-card"><h1>Check your <em>inbox.</em></h1><p>If registration was possible, a confirmation email may be sent. Email delivery depends on the server configuration.</p><p>Check your spam folder. If needed, you can request a new confirmation link after the cooldown.</p><p><a asp-action="ResendConfirmation">Request a new confirmation link</a></p><a asp-action="Login">Return to sign in →</a></div></section>

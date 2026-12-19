@@ -9,7 +9,8 @@ public interface IEmailSender
 public class SmtpEmailSender(IConfiguration configuration) : IEmailSender
 {
     public bool IsConfigured => !string.IsNullOrWhiteSpace(configuration["Smtp:Username"]) &&
-        !string.IsNullOrWhiteSpace(configuration["Smtp:Password"]) && !string.IsNullOrWhiteSpace(configuration["Smtp:From"]);
+        !string.IsNullOrWhiteSpace(configuration["Smtp:Password"]) &&
+        MailAddress.TryCreate(configuration["Smtp:From"], out _);
     public async Task SendAsync(string recipient, string subject, string body)
     {
         if (!IsConfigured) throw new InvalidOperationException("Email is not configured.");
@@ -19,6 +20,9 @@ public class SmtpEmailSender(IConfiguration configuration) : IEmailSender
             EnableSsl = true,
             Credentials = new NetworkCredential(configuration["Smtp:Username"], configuration["Smtp:Password"])
         };
-        await client.SendMailAsync(message);
+        // A stalled SMTP operation must not hold an account request open indefinitely.
+        // Cancellation is best effort; delivery is never inferred from this timeout.
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await client.SendMailAsync(message, timeout.Token);
     }
 }

@@ -8,6 +8,7 @@ using StudyAbroadSystem.ViewModels;
 namespace StudyAbroadSystem.Controllers;
 
 [Authorize]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public class TutorsController(ApplicationDbContext db) : Controller
 {
     private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
@@ -34,9 +35,16 @@ public class TutorsController(ApplicationDbContext db) : Controller
         if (input.Expertise?.Length > 500) ModelState.AddModelError(nameof(input.Expertise), "Expertise must be no more than 500 characters.");
         if (input.HourlyRateBdt < 0) ModelState.AddModelError(nameof(input.HourlyRateBdt), "The rate cannot be negative.");
         if (!ModelState.IsValid) return View(input);
-        var p = await db.TutorProfiles.SingleOrDefaultAsync(x => x.UserId == id);
-        if (p is null) { p = new TutorProfile { UserId = id }; db.TutorProfiles.Add(p); }
-        p.DisplayName = input.DisplayName; p.Expertise = input.Expertise; p.HourlyRateBdt = input.HourlyRateBdt; p.IsDiscoverable = input.IsDiscoverable;
-        await db.SaveChangesAsync(); TempData["Notice"] = "Your tutor profile was saved."; return RedirectToAction(nameof(Profile));
+        // Eligibility is checked in the same SQLite write, including after role removal.
+        var changed = await db.Database.ExecuteSqlInterpolatedAsync($@"INSERT INTO [TutorProfiles]
+            ([UserId], [DisplayName], [Expertise], [HourlyRateBdt], [IsDiscoverable])
+            SELECT u.[Id], {input.DisplayName}, {input.Expertise}, {input.HourlyRateBdt}, {input.IsDiscoverable}
+            FROM [AspNetUsers] AS u WHERE u.[Id] = {id} AND u.[EmailConfirmed] = 1
+              AND EXISTS (SELECT 1 FROM [AspNetUserRoles] AS ur INNER JOIN [AspNetRoles] AS r ON r.[Id] = ur.[RoleId]
+                          WHERE ur.[UserId] = u.[Id] AND r.[Name] = {AppRoles.Tutor})
+            ON CONFLICT([UserId]) DO UPDATE SET [DisplayName] = excluded.[DisplayName], [Expertise] = excluded.[Expertise],
+                [HourlyRateBdt] = excluded.[HourlyRateBdt], [IsDiscoverable] = excluded.[IsDiscoverable]");
+        if (changed != 1) return Forbid();
+        TempData["Notice"] = "Your tutor profile was saved."; return RedirectToAction(nameof(Profile));
     }
 }

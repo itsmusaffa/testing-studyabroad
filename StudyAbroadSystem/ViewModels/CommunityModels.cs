@@ -12,6 +12,14 @@ public class AlumniDirectoryPage
     public string? Query { get; init; }
     public IReadOnlyList<AlumniProfile> Profiles { get; init; } = Array.Empty<AlumniProfile>();
     public IReadOnlyList<ConnectRequest> MyRequests { get; init; } = Array.Empty<ConnectRequest>();
+    public int? BeforeId { get; init; }
+    public int? NextBeforeId { get; init; }
+}
+public class AlumniInboxPage
+{
+    public IReadOnlyList<ConnectRequest> Requests { get; init; } = Array.Empty<ConnectRequest>();
+    public int? BeforeId { get; init; }
+    public int? NextBeforeId { get; init; }
 }
 public class RoleGrantInput
 {
