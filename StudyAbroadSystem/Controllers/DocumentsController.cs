@@ -8,6 +8,7 @@ using StudyAbroadSystem.ViewModels;
 namespace StudyAbroadSystem.Controllers;
 
 [Authorize(Roles = AppRoles.Student)]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public class DocumentsController(ApplicationDbContext db) : Controller
 {
     private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
@@ -45,6 +46,21 @@ public class DocumentsController(ApplicationDbContext db) : Controller
             TempData["Notice"] = "This record changed elsewhere. Review the latest version before trying again."; return RedirectToAction(nameof(Index));
         }
         TempData["Notice"] = "Your metadata record was updated."; return RedirectToAction(nameof(Index));
+    }
+    [HttpPost, ValidateAntiForgeryToken] public async Task<IActionResult> Delete(int id, int expectedRevision, bool confirm)
+    {
+        var userId = CurrentUserId; if (userId is null) return Forbid();
+        if (!ModelState.IsValid || id < 1 || expectedRevision < 1 || !confirm) return BadRequest();
+        var deleted = await db.DocumentRecords.Where(x => x.Id == id && x.UserId == userId && x.Revision == expectedRevision)
+            .ExecuteDeleteAsync();
+        if (deleted == 0)
+        {
+            if (!await db.DocumentRecords.AsNoTracking().AnyAsync(x => x.Id == id && x.UserId == userId)) return NotFound();
+            TempData["Notice"] = "This record changed elsewhere. Review the latest version before deleting it.";
+            return RedirectToAction(nameof(Index));
+        }
+        TempData["Notice"] = "Your metadata record was deleted. Backups are not affected.";
+        return RedirectToAction(nameof(Index));
     }
     private void Validate(DocumentInput input)
     {
