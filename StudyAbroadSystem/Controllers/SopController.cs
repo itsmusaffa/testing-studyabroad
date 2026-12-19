@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -64,6 +65,32 @@ public class SopController(ApplicationDbContext db) : Controller
         TempData["Notice"] = "Your fictional draft was updated. Nothing was submitted or reviewed.";
         return RedirectToAction(nameof(Index));
     }
+    [HttpGet] public async Task<IActionResult> Download(int id)
+    {
+        var userId = CurrentUserId;
+        if (userId is null) return Forbid();
+        var draft = await db.SopDrafts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.UserId == userId);
+        if (draft is null) return NotFound();
+        // A fixed filename avoids placing user-controlled text in a response header.
+        return File(Encoding.UTF8.GetBytes(draft.Title + "\n\n" + draft.Body), "text/plain; charset=utf-8", "fictional-sop-draft.txt");
+    }
+
+    [HttpPost, ValidateAntiForgeryToken] public async Task<IActionResult> Delete(int id, int expectedRevision, bool confirm)
+    {
+        var userId = CurrentUserId;
+        if (userId is null) return Forbid();
+        if (!ModelState.IsValid || id < 1 || expectedRevision < 1 || !confirm) return BadRequest();
+        var deleted = await db.SopDrafts.Where(x => x.Id == id && x.UserId == userId && x.Revision == expectedRevision).ExecuteDeleteAsync();
+        if (deleted == 0)
+        {
+            if (!await db.SopDrafts.AsNoTracking().AnyAsync(x => x.Id == id && x.UserId == userId)) return NotFound();
+            TempData["Notice"] = "The draft changed elsewhere and was not deleted. Review it before trying again.";
+            return RedirectToAction(nameof(Index));
+        }
+        TempData["Notice"] = "The fictional draft was deleted from this application. Existing downloads and backups are not removed.";
+        return RedirectToAction(nameof(Index));
+    }
+
     private void Validate(SopDraftInput input)
     {
         input.Title = input.Title?.Trim() ?? "";
