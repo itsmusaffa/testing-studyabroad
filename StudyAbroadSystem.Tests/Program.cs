@@ -1082,6 +1082,12 @@ static async Task ExperiencesRespectPrivacy()
         await Experiences(db, "student-b").Delete(post.Id, post.UpdatedAtUtc, true);
         var current = await db.AlumniExperiences.AsNoTracking().SingleAsync();
         Require(current.Title == "Updated fictional story", "Stale post edit or deletion succeeded.");
+        await db.UserRoles.Where(x => x.UserId == "student-b" && x.RoleId == "fictional-experience-role").ExecuteDeleteAsync();
+        Require(await Experiences(db, "student-b").Create(new ExperienceInput { Title = "Removed role", Body = "Synthetic text" }) is ForbidResult, "Removed alumni role created a post.");
+        Require(await Experiences(db, "student-b").Edit(new ExperienceInput { Id = post.Id, Title = "Removed role", Body = "Synthetic text", ExpectedUpdatedAtUtc = current.UpdatedAtUtc }) is ForbidResult, "Removed alumni role edited a post.");
+        Require((await db.AlumniExperiences.AsNoTracking().SingleAsync()).Title == "Updated fictional story", "Removed role altered the post.");
+        var removed = await Experiences(db, "student-a").Index() as ViewResult;
+        Require(removed?.Model is IReadOnlyList<AlumniExperience> afterRemoval && afterRemoval.Count == 0, "Post remained visible after role removal.");
         Require(await Experiences(db, "student-b").Delete(post.Id, current.UpdatedAtUtc, true) is RedirectToActionResult, "Owner could not delete current post.");
         Require(!await db.AlumniExperiences.AsNoTracking().AnyAsync(), "Post deletion failed.");
     }

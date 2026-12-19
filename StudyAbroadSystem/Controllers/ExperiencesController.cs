@@ -28,9 +28,17 @@ public class ExperiencesController(ApplicationDbContext db) : Controller
         input.Id = 0;
         Validate(input);
         if (!ModelState.IsValid) return View("Form", input);
-        if (!await db.AlumniProfiles.AnyAsync(x => x.UserId == id)) return Forbid();
-        db.AlumniExperiences.Add(new AlumniExperience { AuthorUserId = id, Title = input.Title, Body = input.Body });
-        await db.SaveChangesAsync(); TempData["Notice"] = "Your experience was saved. It appears only while your alumni profile is discoverable.";
+        var now = DateTimeOffset.UtcNow;
+        // The INSERT itself checks the current account and role, not only the cookie claim.
+        var inserted = await db.Database.ExecuteSqlInterpolatedAsync($@"INSERT INTO [AlumniExperiences]
+            ([AuthorUserId], [Title], [Body], [CreatedAtUtc], [UpdatedAtUtc])
+            SELECT p.[UserId], {input.Title}, {input.Body}, {now}, {now}
+            FROM [AlumniProfiles] AS p INNER JOIN [AspNetUsers] AS u ON u.[Id] = p.[UserId]
+            WHERE p.[UserId] = {id} AND u.[EmailConfirmed] = 1
+              AND EXISTS (SELECT 1 FROM [AspNetUserRoles] AS ur INNER JOIN [AspNetRoles] AS r ON r.[Id] = ur.[RoleId]
+                          WHERE ur.[UserId] = p.[UserId] AND r.[Name] = {AppRoles.Alumni})");
+        if (inserted != 1) return Forbid();
+        TempData["Notice"] = "Your experience was saved. It appears only while your alumni profile is discoverable.";
         return RedirectToAction(nameof(MyPosts));
     }
     [HttpGet, Authorize(Roles = AppRoles.Alumni)] public async Task<IActionResult> MyPosts()
@@ -54,11 +62,14 @@ public class ExperiencesController(ApplicationDbContext db) : Controller
         if (!ModelState.IsValid) return View("Form", input);
         var expected = input.ExpectedUpdatedAtUtc!.Value;
         var now = DateTimeOffset.UtcNow; if (now <= expected) now = expected.AddTicks(1);
-        var changed = await db.AlumniExperiences.Where(x => x.Id == input.Id && x.AuthorUserId == id && x.UpdatedAtUtc == expected)
+        var changed = await db.AlumniExperiences.Where(x => x.Id == input.Id && x.AuthorUserId == id && x.UpdatedAtUtc == expected &&
+            x.Author.User.EmailConfirmed && db.UserRoles.Any(ur => ur.UserId == x.AuthorUserId && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Alumni)))
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.Title, input.Title).SetProperty(x => x.Body, input.Body).SetProperty(x => x.UpdatedAtUtc, now));
         if (changed != 1)
         {
             if (!await db.AlumniExperiences.AsNoTracking().AnyAsync(x => x.Id == input.Id && x.AuthorUserId == id)) return NotFound();
+            if (!await db.AlumniProfiles.AsNoTracking().AnyAsync(x => x.UserId == id && x.User.EmailConfirmed &&
+                db.UserRoles.Any(ur => ur.UserId == id && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Alumni)))) return Forbid();
             ModelState.AddModelError("", "This post changed elsewhere. Copy any unsaved text, then reopen it before saving.");
             return View("Form", input);
         }
