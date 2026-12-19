@@ -49,6 +49,7 @@ await Run("sandbox snapshots and inert intents enforce ownership and repeat hand
 await Run("sandbox session client rejects unsafe redirects and ambiguous responses", SandboxSessionIsFailClosed);
 await Run("local FAQ returns no invented answer for unknown search", FaqUnknownReturnsEmpty);
 await Run("booking state changes require the owning tutor", BookingOwnerAndState);
+await Run("booking cancel and completion reject stale snapshots", BookingCancelCompletionSnapshots);
 await Run("student and tutor booking history pages are scoped", BookingHistoryPagination);
 await Run("booking requests require current confirmed tutor eligibility", BookingRequiresEligibleTutor);
 await Run("overlapping tutor bookings cannot both be accepted", BookingRejectsOverlap);
@@ -854,6 +855,33 @@ static async Task BookingHistoryPagination()
         Require(await student.MyRequests(0) is BadRequestResult && await tutor.Inbox(0) is BadRequestResult, "Invalid booking cursor was accepted.");
     }
 }
+static async Task BookingCancelCompletionSnapshots()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.Users.Add(new ApplicationUser { Id = "student-c", UserName = "c@example.invalid" });
+        db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor" });
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var future = new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = now + 7200, DurationMinutes = 60, Status = BookingStatus.Accepted };
+        var past = new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = now - 7200, DurationMinutes = 60, Status = BookingStatus.Accepted };
+        db.BookingRequests.AddRange(future, past); await db.SaveChangesAsync();
+        var student = Bookings(db, "student-a", AppRoles.Student);
+        var tutor = Bookings(db, "student-b", AppRoles.Tutor);
+        Require(await student.Cancel(future.Id, BookingStatus.Pending, future.StartUnixSeconds, 60) is NotFoundResult, "Stale booking status was cancelled.");
+        Require(await student.Cancel(future.Id, BookingStatus.Accepted, future.StartUnixSeconds + 60, 60) is NotFoundResult, "Stale booking time was cancelled.");
+        Require(await student.Cancel(future.Id, BookingStatus.Accepted, future.StartUnixSeconds, 30) is NotFoundResult, "Stale booking duration was cancelled.");
+        Require(await Bookings(db, "student-c", AppRoles.Student).Cancel(future.Id, BookingStatus.Accepted, future.StartUnixSeconds, 60) is NotFoundResult, "Outsider cancelled a booking.");
+        Require(await tutor.Complete(past.Id, past.StartUnixSeconds, 30) is NotFoundResult && await tutor.Complete(future.Id, future.StartUnixSeconds, 60) is NotFoundResult, "Stale or future session was completed.");
+        Require(await Bookings(db, "student-c", AppRoles.Tutor).Complete(past.Id, past.StartUnixSeconds, 60) is NotFoundResult, "Another tutor completed a booking.");
+        Require(!await db.UserNotifications.AnyAsync(), "Rejected stale actions created notifications.");
+        Require(await tutor.Complete(past.Id, past.StartUnixSeconds, 60) is RedirectToActionResult, "Tutor could not complete current past session.");
+        Require(await student.Cancel(future.Id, BookingStatus.Accepted, future.StartUnixSeconds, 60) is RedirectToActionResult, "Student could not cancel current request.");
+        Require((await db.BookingRequests.AsNoTracking().SingleAsync(x => x.Id == past.Id)).Status == BookingStatus.Completed && (await db.BookingRequests.AsNoTracking().SingleAsync(x => x.Id == future.Id)).Status == BookingStatus.Cancelled, "Current booking actions did not persist.");
+        Require(await db.UserNotifications.CountAsync() == 2, "Successful actions did not create exactly two notifications.");
+        Require(await student.Cancel(future.Id, BookingStatus.Completed, future.StartUnixSeconds, 60) is BadRequestResult && await tutor.Complete(past.Id, 0, 60) is BadRequestResult, "Malformed snapshots were accepted.");
+    }
+}
 static async Task BookingOwnerAndState()
 {
     var (connection, db) = await Setup();
@@ -870,7 +898,7 @@ static async Task BookingOwnerAndState()
         await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted, record.StartUnixSeconds, record.DurationMinutes);
         Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Accepted, "Tutor acceptance did not persist.");
         Require(await db.UserNotifications.CountAsync(x => x.RecipientUserId == "student-a" && x.Target == NotificationTarget.StudentBookings) == 1, "Student booking notice missing.");
-        Require(await Bookings(db, "student-c", AppRoles.Student).Cancel(record.Id) is NotFoundResult, "Another student cancelled the request.");
+        Require(await Bookings(db, "student-c", AppRoles.Student).Cancel(record.Id, BookingStatus.Accepted, record.StartUnixSeconds, record.DurationMinutes) is NotFoundResult, "Another student cancelled the request.");
     }
 }
 static async Task BookingRejectsOverlap()

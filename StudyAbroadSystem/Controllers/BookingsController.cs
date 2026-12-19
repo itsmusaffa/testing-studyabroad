@@ -127,12 +127,13 @@ public class BookingsController(ApplicationDbContext db) : Controller
         await db.SaveChangesAsync(); await transaction.CommitAsync();
         TempData["Notice"] = "The new time is pending tutor review; any earlier accepted time was released."; return RedirectToAction(nameof(MyRequests));
     }
-    [HttpPost, Authorize(Roles = AppRoles.Student + "," + AppRoles.Tutor), ValidateAntiForgeryToken] public async Task<IActionResult> Cancel(int id)
+    [HttpPost, Authorize(Roles = AppRoles.Student + "," + AppRoles.Tutor), ValidateAntiForgeryToken] public async Task<IActionResult> Cancel(int id, BookingStatus expectedStatus, long expectedStartUnixSeconds, int expectedDurationMinutes)
     {
         var userId = CurrentUserId; if (userId is null) return Forbid();
+        if (!ModelState.IsValid || id < 1 || (expectedStatus != BookingStatus.Pending && expectedStatus != BookingStatus.Accepted) || expectedStartUnixSeconds < 1 || expectedDurationMinutes is < 1 or > 1440) return BadRequest();
         var student = User.IsInRole(AppRoles.Student); var tutor = User.IsInRole(AppRoles.Tutor); var now = DateTimeOffset.UtcNow;
         await using var transaction = await db.Database.BeginTransactionAsync();
-        var changed = await db.BookingRequests.Where(x => x.Id == id && (x.Status == BookingStatus.Pending || x.Status == BookingStatus.Accepted) && ((student && x.StudentUserId == userId) || (tutor && x.TutorUserId == userId)))
+        var changed = await db.BookingRequests.Where(x => x.Id == id && x.Status == expectedStatus && x.StartUnixSeconds == expectedStartUnixSeconds && x.DurationMinutes == expectedDurationMinutes && ((student && x.StudentUserId == userId) || (tutor && x.TutorUserId == userId)))
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Cancelled).SetProperty(x => x.UpdatedAtUtc, now));
         if (changed != 1) return NotFound();
         var parties = await db.BookingRequests.AsNoTracking().Where(x => x.Id == id).Select(x => new { x.TutorUserId, x.StudentUserId }).SingleAsync();
@@ -142,13 +143,14 @@ public class BookingsController(ApplicationDbContext db) : Controller
         TempData["Notice"] = "The session request was cancelled; no payment was handled.";
         return RedirectToAction(actedAsTutor ? nameof(Inbox) : nameof(MyRequests));
     }
-    [HttpPost, Authorize(Roles = AppRoles.Tutor), ValidateAntiForgeryToken] public async Task<IActionResult> Complete(int id)
+    [HttpPost, Authorize(Roles = AppRoles.Tutor), ValidateAntiForgeryToken] public async Task<IActionResult> Complete(int id, long expectedStartUnixSeconds, int expectedDurationMinutes)
     {
         var userId = CurrentUserId; if (userId is null) return Forbid();
+        if (!ModelState.IsValid || id < 1 || expectedStartUnixSeconds < 1 || expectedDurationMinutes is < 1 or > 1440) return BadRequest();
         var now = DateTimeOffset.UtcNow;
         var nowSeconds = now.ToUnixTimeSeconds();
         await using var transaction = await db.Database.BeginTransactionAsync();
-        var changed = await db.BookingRequests.Where(x => x.Id == id && x.TutorUserId == userId && x.Status == BookingStatus.Accepted && x.StartUnixSeconds + x.DurationMinutes * 60L <= nowSeconds)
+        var changed = await db.BookingRequests.Where(x => x.Id == id && x.TutorUserId == userId && x.Status == BookingStatus.Accepted && x.StartUnixSeconds == expectedStartUnixSeconds && x.DurationMinutes == expectedDurationMinutes && x.StartUnixSeconds + x.DurationMinutes * 60L <= nowSeconds)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Completed).SetProperty(x => x.UpdatedAtUtc, now));
         if (changed != 1) return NotFound();
         var studentId = await db.BookingRequests.AsNoTracking().Where(x => x.Id == id && x.TutorUserId == userId).Select(x => x.StudentUserId).SingleAsync();
