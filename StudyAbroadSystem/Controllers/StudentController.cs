@@ -11,6 +11,7 @@ namespace StudyAbroadSystem.Controllers;
 
 // Student access is enforced by the server; ownership is checked in each action.
 [Authorize(Roles = AppRoles.Student)]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public class StudentController(ApplicationDbContext db) : Controller
 {
     private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
@@ -54,15 +55,19 @@ public class StudentController(ApplicationDbContext db) : Controller
     }
 
     [HttpGet]
-    public async Task<IActionResult> Compare()
+    public async Task<IActionResult> Compare(int? afterId = null)
     {
         var userId = CurrentUserId;
         if (userId is null) return Forbid();
-        var universities = await db.Universities.AsNoTracking()
-            .Where(u => db.UniversityShortlistEntries.Any(x => x.UserId == userId && x.UniversityId == u.Id))
-            .Include(x => x.Country).Include(x => x.Programmes).Include(x => x.Scholarships)
-            .OrderBy(x => x.Name).Take(20).AsSplitQuery().ToListAsync();
-        return View(universities);
+        if (!ModelState.IsValid || (afterId.HasValue && afterId.Value < 1)) return BadRequest();
+        var query = db.Universities.AsNoTracking()
+            .Where(u => db.UniversityShortlistEntries.Any(x => x.UserId == userId && x.UniversityId == u.Id));
+        if (afterId.HasValue) query = query.Where(u => u.Id > afterId.Value);
+        var universities = await query.Include(x => x.Country).Include(x => x.Programmes).Include(x => x.Scholarships)
+            .OrderBy(x => x.Id).Take(21).AsSplitQuery().ToListAsync();
+        var hasMore = universities.Count > 20;
+        if (hasMore) universities.RemoveAt(20);
+        return View(new ShortlistComparisonPage { Universities = universities, AfterId = afterId, NextAfterId = hasMore ? universities[^1].Id : null });
     }
 
     [HttpPost, ValidateAntiForgeryToken]

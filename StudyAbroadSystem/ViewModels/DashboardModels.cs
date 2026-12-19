@@ -8,4 +8,7 @@ public class DashboardPage
     public int Documents { get; init; }
     public int OpenPlanningItems { get; init; }
     public int UnreadNotifications { get; init; }
+    public int PracticeAttempts { get; init; }
+    public int SopDrafts { get; init; }
+    public int OpenBookings { get; init; }
 }

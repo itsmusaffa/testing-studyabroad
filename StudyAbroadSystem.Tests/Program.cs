@@ -62,6 +62,7 @@ await Run("tutor profile visibility is controlled by its owner", TutorProfileVis
 await Run("tutor directory pages retain search and eligibility", TutorDirectoryPagination);
 await Run("alumni profile defaults to private for its owner", AlumniProfileIsOwnerScoped);
 await Run("comparison includes only the current student's shortlist", ComparisonIsOwnerScoped);
+await Run("comparison pages expose all shortlisted sample institutions", ComparisonPagination);
 await Run("experience posts respect ownership and discoverability", ExperiencesRespectPrivacy);
 await Run("experience directory pages retain visibility filters", ExperienceDirectoryPagination);
 await Run("own experience pages expose older posts without other authors", OwnExperiencePagination);
@@ -1115,6 +1116,27 @@ static async Task AlumniProfileIsOwnerScoped()
         Require(!(await db.AlumniProfiles.AsNoTracking().SingleAsync()).IsDiscoverable, "Stale alumni request changed privacy.");
     }
 }
+static async Task ComparisonPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var country = await db.Countries.SingleAsync();
+        for (var i = 0; i < 25; i++) db.Universities.Add(new University { CountryId = country.Id, Name = $"Fictional sample {i}", City = "Sample city" });
+        await db.SaveChangesAsync();
+        var universities = await db.Universities.OrderBy(x => x.Id).ToListAsync();
+        foreach (var u in universities.Take(25)) db.UniversityShortlistEntries.Add(new UniversityShortlistEntry { UserId = "student-a", UniversityId = u.Id });
+        db.UniversityShortlistEntries.Add(new UniversityShortlistEntry { UserId = "student-b", UniversityId = universities[25].Id });
+        await db.SaveChangesAsync();
+        var owner = Controller(db, "student-a");
+        var first = (await owner.Compare() as ViewResult)?.Model as ShortlistComparisonPage;
+        Require(first is not null && first.Universities.Count == 20 && first.NextAfterId.HasValue, "First comparison page is incorrect.");
+        var next = (await owner.Compare(first!.NextAfterId) as ViewResult)?.Model as ShortlistComparisonPage;
+        Require(next is not null && next.Universities.Count == 5 && !next.NextAfterId.HasValue && next.Universities.All(x => x.Id > first.NextAfterId!.Value && x.Id != universities[25].Id), "Later comparison page omitted or leaked institutions.");
+        Require(await owner.Compare(0) is BadRequestResult, "Invalid comparison cursor was accepted.");
+        Require(typeof(StudentController).GetCustomAttributes(typeof(ResponseCacheAttribute), true).OfType<ResponseCacheAttribute>().Any(a => a.NoStore), "Student pages lack a no-store declaration.");
+    }
+}
 static async Task ComparisonIsOwnerScoped()
 {
     var (connection, db) = await Setup();
@@ -1124,11 +1146,11 @@ static async Task ComparisonIsOwnerScoped()
         db.UniversityShortlistEntries.Add(new UniversityShortlistEntry { UserId = "student-b", UniversityId = university.Id });
         await db.SaveChangesAsync();
         var result = await Controller(db, "student-a").Compare() as ViewResult;
-        Require(result?.Model is IReadOnlyList<University> items && items.Count == 0, "Another student's shortlist appeared in comparison.");
+        Require(result?.Model is ShortlistComparisonPage items && items.Universities.Count == 0, "Another student's shortlist appeared in comparison.");
         db.UniversityShortlistEntries.Add(new UniversityShortlistEntry { UserId = "student-a", UniversityId = university.Id });
         await db.SaveChangesAsync();
         result = await Controller(db, "student-a").Compare() as ViewResult;
-        Require(result?.Model is IReadOnlyList<University> mine && mine.Count == 1, "Own shortlist did not appear in comparison.");
+        Require(result?.Model is ShortlistComparisonPage mine && mine.Universities.Count == 1, "Own shortlist did not appear in comparison.");
     }
 }
 static ExperiencesController Experiences(ApplicationDbContext db, string id)
@@ -1613,13 +1635,19 @@ static async Task DashboardIsOwnerScoped()
         db.PlanningEntries.AddRange(
             new PlanningEntry { UserId = "student-a", Title = "Sample task", Category = PlanningCategory.Eligibility },
             new PlanningEntry { UserId = "student-b", Title = "Other task", Category = PlanningCategory.Eligibility });
+        db.PracticeAttempts.AddRange(new PracticeAttempt { UserId = "student-a", Label = "Synthetic practice", Percentage = 50 }, new PracticeAttempt { UserId = "student-b", Label = "Other practice", Percentage = 70 });
+        db.SopDrafts.AddRange(new SopDraft { UserId = "student-a", Title = "Fictional draft" }, new SopDraft { UserId = "student-b", Title = "Other fictional draft" });
+        db.Users.Add(new ApplicationUser { Id = "student-c", UserName = "c@example.invalid" });
+        db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor" });
+        db.BookingRequests.AddRange(new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = 2000000000, DurationMinutes = 30, Status = BookingStatus.Pending }, new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = 2000003600, DurationMinutes = 30, Status = BookingStatus.Completed }, new BookingRequest { StudentUserId = "student-c", TutorUserId = "student-b", StartUnixSeconds = 2000007200, DurationMinutes = 30, Status = BookingStatus.Pending });
         await db.SaveChangesAsync();
         var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "student-a"), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
         var controller = new DashboardController(db) { ControllerContext = new ControllerContext { HttpContext = context } };
         var result = await controller.Index() as ViewResult;
         var page = result?.Model as DashboardPage;
-        Require(page is not null && page.ShortlistedInstitutions == 1 && page.Applications == 0 && page.OpenPlanningItems == 1 && page.Documents == 0 && page.UnreadNotifications == 0, "Dashboard included another user's data or missed an owned record.");
+        Require(page is not null && page.ShortlistedInstitutions == 1 && page.Applications == 0 && page.OpenPlanningItems == 1 && page.Documents == 0 && page.UnreadNotifications == 0 && page.PracticeAttempts == 1 && page.SopDrafts == 1 && page.OpenBookings == 1, "Dashboard included another user's data or missed an owned record.");
         Require(Attribute.IsDefined(typeof(DashboardController), typeof(AuthorizeAttribute)), "Dashboard authorization declaration missing.");
+        Require(typeof(DashboardController).GetCustomAttributes(typeof(ResponseCacheAttribute), true).OfType<ResponseCacheAttribute>().Any(a => a.NoStore), "Dashboard no-store declaration missing.");
     }
 }
 
