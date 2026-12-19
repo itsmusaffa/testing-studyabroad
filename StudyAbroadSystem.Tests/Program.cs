@@ -81,6 +81,7 @@ await Run("fictional SOP export and deletion require ownership and current revis
 await Run("practice edit and delete enforce ownership and revisions", PracticeEditAndDelete);
 await Run("admin audit history is paginated and restricted", AdminAuditPagination);
 await Run("fictional SOP review requires consent and current draft revision", SopReviewConsentAndRevision);
+await Run("SOP review history exposes old revocable requests only to draft owner", SopReviewHistoryPagination);
 Console.WriteLine($"{total - failures.Count}/{total} checks passed.");
 if (failures.Count > 0) { foreach (var failure in failures) Console.Error.WriteLine(failure); return 1; }
 return 0;
@@ -1603,6 +1604,38 @@ static async Task AdminAuditPagination()
     }
 }
 
+static async Task SopReviewHistoryPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor" });
+        var draft = new SopDraft { UserId = "student-a", Title = "Fictional draft", Body = "Fictional content" };
+        var foreignDraft = new SopDraft { UserId = "student-b", Title = "Another fictional draft", Body = "Fictional content" };
+        db.SopDrafts.AddRange(draft, foreignDraft); await db.SaveChangesAsync();
+        var accepted = new SopReviewRequest { SopDraftId = draft.Id, TutorUserId = "student-b", Status = SopReviewStatus.Accepted };
+        db.SopReviewRequests.Add(accepted); await db.SaveChangesAsync();
+        for (var i = 0; i < 105; i++) db.SopReviewRequests.Add(new SopReviewRequest { SopDraftId = draft.Id, TutorUserId = "student-b", Status = SopReviewStatus.Revoked });
+        db.SopReviewRequests.Add(new SopReviewRequest { SopDraftId = foreignDraft.Id, TutorUserId = "student-b", Status = SopReviewStatus.Revoked });
+        await db.SaveChangesAsync();
+        static SopReviewsController AsStudent(ApplicationDbContext database, string id)
+        {
+            var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+            return new SopReviewsController(database) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+        }
+        var owner = AsStudent(db, "student-a");
+        var first = (await owner.Share(draft.Id) as ViewResult)?.Model as SopReviewSharePage;
+        Require(first is not null && first.Requests.Count == 100 && first.NextBeforeId.HasValue && first.Requests.All(x => x.SopDraftId == draft.Id), "Latest review page was incorrect or leaked another draft.");
+        var cursor = first!.NextBeforeId!.Value;
+        db.SopReviewRequests.Add(new SopReviewRequest { SopDraftId = draft.Id, TutorUserId = "student-b", Status = SopReviewStatus.Revoked }); await db.SaveChangesAsync();
+        var older = (await owner.Share(draft.Id, cursor) as ViewResult)?.Model as SopReviewSharePage;
+        Require(older is not null && older.Requests.Count == 6 && !older.NextBeforeId.HasValue && older.Requests.Any(x => x.Id == accepted.Id) && older.Requests.All(x => x.Id < cursor && x.SopDraftId == draft.Id), "Old review request was inaccessible or page shifted.");
+        Require(await AsStudent(db, "student-b").Share(draft.Id, cursor) is NotFoundResult, "Another user accessed review history.");
+        Require(await owner.Share(draft.Id, 0) is BadRequestResult, "Invalid review cursor was accepted.");
+        Require(await AsStudent(db, "student-b").Revoke(accepted.Id) is NotFoundResult, "Another user revoked review access.");
+        Require(await owner.Revoke(accepted.Id) is RedirectToActionResult && (await db.SopReviewRequests.AsNoTracking().SingleAsync(x => x.Id == accepted.Id)).Status == SopReviewStatus.Revoked, "Owner could not revoke older request.");
+    }
+}
 static async Task SopReviewConsentAndRevision()
 {
     var (connection, db) = await Setup();
