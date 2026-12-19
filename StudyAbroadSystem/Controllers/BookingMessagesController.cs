@@ -25,33 +25,35 @@ public class BookingMessagesController(ApplicationDbContext db) : Controller
         var eligible = db.BookingRequests.AsNoTracking().Where(b => b.Id == id && b.Status == BookingStatus.Accepted &&
             ((student && b.StudentUserId == userId && b.Student.EmailConfirmed && db.UserRoles.Any(ur => ur.UserId == userId && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Student))) ||
              (tutor && b.TutorUserId == userId && b.Tutor.User.EmailConfirmed && db.UserRoles.Any(ur => ur.UserId == userId && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Tutor)))));
-        if (!await eligible.AnyAsync()) return NotFound();
-        // This query independently checks accepted status and membership at read time.
-        var query = db.BookingMessages.AsNoTracking().Where(m => m.BookingRequestId == id && eligible.Any(b => b.Id == m.BookingRequestId));
+        var version = await eligible.Select(b => (int?)b.ConversationVersion).SingleOrDefaultAsync();
+        if (!version.HasValue) return NotFound();
+        // Recheck accepted status, membership and the same version at read time.
+        var query = db.BookingMessages.AsNoTracking().Where(m => m.BookingRequestId == id && m.ConversationVersion == version.Value &&
+            eligible.Any(b => b.Id == m.BookingRequestId && b.ConversationVersion == version.Value));
         if (beforeId.HasValue) query = query.Where(m => m.Id < beforeId.Value);
         var messages = await query.OrderByDescending(m => m.Id).Take(101).ToListAsync();
         var hasMore = messages.Count > 100;
         if (hasMore) messages.RemoveAt(100);
-        return View(new BookingConversationPage { BookingId = id, CurrentUserId = userId, Messages = messages,
+        return View(new BookingConversationPage { BookingId = id, ConversationVersion = version.Value, CurrentUserId = userId, Messages = messages,
             BeforeId = beforeId, NextBeforeId = hasMore ? messages[^1].Id : null });
     }
 
     [HttpPost, Authorize(Roles = AppRoles.Student + "," + AppRoles.Tutor), ValidateAntiForgeryToken]
-    public async Task<IActionResult> Send(int bookingId, string? body)
+    public async Task<IActionResult> Send(int bookingId, int expectedConversationVersion, string? body)
     {
         var userId = CurrentUserId; if (userId is null) return Forbid();
         body = body?.Trim() ?? "";
-        if (!ModelState.IsValid || bookingId < 1 || body.Length is 0 or > 2000) return BadRequest();
+        if (!ModelState.IsValid || bookingId < 1 || expectedConversationVersion < 1 || body.Length is 0 or > 2000) return BadRequest();
         var student = User.IsInRole(AppRoles.Student); var tutor = User.IsInRole(AppRoles.Tutor);
         var now = DateTimeOffset.UtcNow;
         // Both the message and its generic notice commit together, or neither does.
         await using var transaction = await db.Database.BeginTransactionAsync();
         // Participant, accepted state, current role and confirmation are checked at insertion.
         var inserted = await db.Database.ExecuteSqlInterpolatedAsync($@"INSERT INTO [BookingMessages]
-            ([BookingRequestId], [SenderUserId], [Body], [CreatedAtUtc])
-            SELECT b.[Id], {userId}, {body}, {now} FROM [BookingRequests] AS b
+            ([BookingRequestId], [ConversationVersion], [SenderUserId], [Body], [CreatedAtUtc])
+            SELECT b.[Id], b.[ConversationVersion], {userId}, {body}, {now} FROM [BookingRequests] AS b
             INNER JOIN [AspNetUsers] AS u ON u.[Id] = {userId} AND u.[EmailConfirmed] = 1
-            WHERE b.[Id] = {bookingId} AND b.[Status] = {(int)BookingStatus.Accepted}
+            WHERE b.[Id] = {bookingId} AND b.[Status] = {(int)BookingStatus.Accepted} AND b.[ConversationVersion] = {expectedConversationVersion}
               AND (({student} AND b.[StudentUserId] = {userId} AND EXISTS
                     (SELECT 1 FROM [AspNetUserRoles] AS ur INNER JOIN [AspNetRoles] AS r ON r.[Id] = ur.[RoleId] WHERE ur.[UserId] = {userId} AND r.[Name] = {AppRoles.Student}))
                 OR ({tutor} AND b.[TutorUserId] = {userId} AND EXISTS

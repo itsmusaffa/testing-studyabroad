@@ -51,6 +51,8 @@ public class BookingRequest
     public TutorProfile Tutor { get; set; } = null!;
     public long StartUnixSeconds { get; set; }
     public int DurationMinutes { get; set; }
+    // Rotated by rescheduling to isolate messages from earlier accepted sessions.
+    public int ConversationVersion { get; set; } = 1;
     public BookingStatus Status { get; set; } = BookingStatus.Pending;
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAtUtc { get; set; } = DateTimeOffset.UtcNow;

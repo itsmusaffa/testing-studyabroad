@@ -7,6 +7,7 @@ public class BookingMessage
 {
     public long Id { get; set; }
     public int BookingRequestId { get; set; }
+    public int ConversationVersion { get; set; }
     public BookingRequest Booking { get; set; } = null!;
     [Required, MaxLength(450)] public string SenderUserId { get; set; } = "";
     public ApplicationUser Sender { get; set; } = null!;
