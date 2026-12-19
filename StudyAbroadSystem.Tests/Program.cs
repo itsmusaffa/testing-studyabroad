@@ -8,6 +8,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Configuration;
 using StudyAbroadSystem.Controllers;
 using StudyAbroadSystem.Data;
 using StudyAbroadSystem.Models;
@@ -30,6 +31,7 @@ await Run("planning records use the authenticated owner", PlanningRecordIsOwned)
 await Run("planning records cannot be updated by another user", PlanningRecordRejectsOtherUser);
 await Run("planning rejects invalid categories and progress", PlanningRejectsInvalidValues);
 await Run("Identity confirmation, student role and reset token replay", IdentityConfirmationAndReplay);
+await Run("SMTP configuration rejects missing or malformed sender", SmtpConfigurationValidation);
 await Run("application tracker enforces owner isolation", ApplicationOwnerIsolation);
 await Run("application history pagination is owner scoped and stable", ApplicationPagination);
 await Run("application tracker refuses stale and invalid status changes", ApplicationStatusValidation);
@@ -282,6 +284,21 @@ static async Task PlanningRejectsInvalidValues()
         Require(result is ViewResult && await db.PlanningEntries.CountAsync() == 0, "Invalid category was accepted.");
         Require(await Planning(db, "student-a").SetStatus(1, (PlanningStatus)999, DateTimeOffset.UtcNow) is BadRequestResult, "Invalid status was accepted.");
     }
+}
+static async Task SmtpConfigurationValidation()
+{
+    static SmtpEmailSender Sender(string? username, string? password, string? from)
+    {
+        var values = new Dictionary<string, string?> { ["Smtp:Username"] = username, ["Smtp:Password"] = password, ["Smtp:From"] = from };
+        var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(values).Build();
+        return new SmtpEmailSender(config);
+    }
+    var invalid = Sender("synthetic-user", "synthetic-secret", "not-an-address");
+    Require(!invalid.IsConfigured && !Sender(null, "synthetic-secret", "sender@example.invalid").IsConfigured && !Sender("synthetic-user", " ", "sender@example.invalid").IsConfigured, "Incomplete or invalid SMTP configuration was accepted.");
+    Require(Sender("synthetic-user", "synthetic-secret", "sender@example.invalid").IsConfigured, "Syntactically valid synthetic SMTP configuration was rejected.");
+    try { await invalid.SendAsync("recipient@example.invalid", "Synthetic subject", "Synthetic body"); }
+    catch (InvalidOperationException) { return; }
+    throw new InvalidOperationException("Invalid configuration attempted SMTP delivery.");
 }
 static async Task IdentityConfirmationAndReplay()
 {
