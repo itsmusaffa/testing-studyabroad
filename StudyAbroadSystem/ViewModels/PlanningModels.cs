@@ -17,4 +17,6 @@ public class PlanningPage
     public IReadOnlyList<PlanningEntry> Entries { get; init; } = Array.Empty<PlanningEntry>();
     public PlanningInput Input { get; init; } = new();
     public PlanningCategory? Filter { get; init; }
+    public int? BeforeId { get; init; }
+    public int? NextBeforeId { get; init; }
 }

@@ -65,6 +65,7 @@ await Run("former participants can manage only their retained sent messages", Re
 await Run("dashboard counts only the current student's records", DashboardIsOwnerScoped);
 await Run("scholarship discovery filters sample records", ScholarshipDiscoveryFilters);
 await Run("planning category filters preserve owner isolation", PlanningCategoryFilter);
+await Run("planning pages retain category and owner scope", PlanningPagination);
 await Run("programme discovery combines search, destination and level filters", ProgrammeDiscoveryFilters);
 await Run("planning edit enforces ownership and validates input", PlanningEditOwnership);
 await Run("percentage comparison validates user-supplied values", PercentageComparisonValidation);
@@ -1278,6 +1279,29 @@ static async Task ScholarshipDiscoveryFilters()
     }
 }
 
+static async Task PlanningPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        for (var i = 0; i < 205; i++) db.PlanningEntries.Add(new PlanningEntry { UserId = "student-a", Title = $"Fictional reminder {i}", Category = PlanningCategory.Application });
+        db.PlanningEntries.Add(new PlanningEntry { UserId = "student-a", Title = "Different category", Category = PlanningCategory.Eligibility });
+        db.PlanningEntries.Add(new PlanningEntry { UserId = "student-b", Title = "Other owner", Category = PlanningCategory.Application });
+        await db.SaveChangesAsync();
+        var owner = Planning(db, "student-a");
+        var first = (await owner.Index(PlanningCategory.Application) as ViewResult)?.Model as PlanningPage;
+        Require(first is not null && first.Entries.Count == 200 && first.NextBeforeId.HasValue && first.Filter == PlanningCategory.Application && first.Entries.All(x => x.UserId == "student-a" && x.Category == PlanningCategory.Application), "Latest planning page leaked or omitted entries.");
+        var cursor = first!.NextBeforeId!.Value;
+        var firstIds = first.Entries.Select(x => x.Id).ToHashSet();
+        db.PlanningEntries.Add(new PlanningEntry { UserId = "student-a", Title = "New fictional reminder", Category = PlanningCategory.Application });
+        await db.SaveChangesAsync();
+        var older = (await owner.Index(PlanningCategory.Application, cursor) as ViewResult)?.Model as PlanningPage;
+        Require(older is not null && older.Filter == PlanningCategory.Application && older.BeforeId == cursor && !older.NextBeforeId.HasValue && older.Entries.Count == 5 && older.Entries.All(x => x.UserId == "student-a" && x.Category == PlanningCategory.Application && x.Id < cursor && !firstIds.Contains(x.Id)), "Older planning page was incorrect.");
+        var other = (await Planning(db, "student-b").Index(PlanningCategory.Application, cursor) as ViewResult)?.Model as PlanningPage;
+        Require(other is not null && other.Entries.All(x => x.UserId == "student-b"), "A cursor exposed another owner's reminders.");
+        Require(await owner.Index(null, 0) is BadRequestResult && await owner.Index((PlanningCategory)999, cursor) is BadRequestResult, "Invalid planning cursor or filter was accepted.");
+    }
+}
 static async Task PlanningCategoryFilter()
 {
     var (connection, db) = await Setup();

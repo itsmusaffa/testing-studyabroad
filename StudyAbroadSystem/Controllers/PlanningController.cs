@@ -13,20 +13,23 @@ namespace StudyAbroadSystem.Controllers;
 public class PlanningController(ApplicationDbContext db) : Controller
 {
     private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
-    private async Task<PlanningPage> PageFor(string userId, PlanningInput? input = null, PlanningCategory? filter = null) => new()
+    private async Task<PlanningPage> PageFor(string userId, PlanningInput? input = null, PlanningCategory? filter = null, int? beforeId = null)
     {
-        Input = input ?? new PlanningInput { Category = filter },
-        Filter = filter,
-        Entries = await db.PlanningEntries.AsNoTracking().Where(x => x.UserId == userId && (!filter.HasValue || x.Category == filter.Value))
-            .OrderByDescending(x => x.Id).Take(200).ToListAsync()
-    };
+        var query = db.PlanningEntries.AsNoTracking().Where(x => x.UserId == userId && (!filter.HasValue || x.Category == filter.Value));
+        if (beforeId.HasValue) query = query.Where(x => x.Id < beforeId.Value);
+        var entries = await query.OrderByDescending(x => x.Id).Take(201).ToListAsync();
+        var hasMore = entries.Count > 200;
+        if (hasMore) entries.RemoveAt(200);
+        return new PlanningPage { Input = input ?? new PlanningInput { Category = filter }, Filter = filter, Entries = entries,
+            BeforeId = beforeId, NextBeforeId = hasMore ? entries[^1].Id : null };
+    }
 
-    [HttpGet] public async Task<IActionResult> Index(PlanningCategory? category = null)
+    [HttpGet] public async Task<IActionResult> Index(PlanningCategory? category = null, int? beforeId = null)
     {
         var userId = CurrentUserId;
         if (userId is null) return Forbid();
-        if (!ModelState.IsValid || (category.HasValue && !Enum.IsDefined(category.Value))) return BadRequest();
-        return View(await PageFor(userId, filter: category));
+        if (!ModelState.IsValid || (category.HasValue && !Enum.IsDefined(category.Value)) || (beforeId.HasValue && beforeId.Value < 1)) return BadRequest();
+        return View(await PageFor(userId, filter: category, beforeId: beforeId));
     }
 
     [HttpPost, ValidateAntiForgeryToken]
