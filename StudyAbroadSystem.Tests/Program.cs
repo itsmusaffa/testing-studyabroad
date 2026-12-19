@@ -58,6 +58,7 @@ await Run("student and tutor booking history pages are scoped", BookingHistoryPa
 await Run("booking requests require current confirmed tutor eligibility", BookingRequiresEligibleTutor);
 await Run("overlapping tutor bookings cannot both be accepted", BookingRejectsOverlap);
 await Run("student rescheduling releases acceptance and awaits review", BookingRescheduleResetsStatus);
+await Run("accepted tutor session messages are participant scoped and deletable", BookingMessagePrivacy);
 await Run("tutor profile visibility is controlled by its owner", TutorProfileVisibility);
 await Run("tutor directory pages retain search and eligibility", TutorDirectoryPagination);
 await Run("alumni profile defaults to private for its owner", AlumniProfileIsOwnerScoped);
@@ -1033,6 +1034,43 @@ static async Task BookingRescheduleResetsStatus()
         await Bookings(db, "student-a", AppRoles.Student).Reschedule(new RescheduleInput { Id = booking.Id, ExpectedStartUnixSeconds = updated.StartUnixSeconds, ExpectedDurationMinutes = updated.DurationMinutes, ExpectedStatus = BookingStatus.Pending, StartUtc = future, DurationMinutes = 30 });
         var afterStaleEdit = await db.BookingRequests.AsNoTracking().SingleAsync();
         Require(afterStaleEdit.Status == BookingStatus.Accepted && afterStaleEdit.DurationMinutes == 45, "Stale reschedule overwrote the accepted request.");
+    }
+}
+static async Task BookingMessagePrivacy()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        (await db.Users.SingleAsync(x => x.Id == "student-a")).EmailConfirmed = true;
+        (await db.Users.SingleAsync(x => x.Id == "student-b")).EmailConfirmed = true;
+        db.Users.Add(new ApplicationUser { Id = "student-c", UserName = "c@example.invalid", EmailConfirmed = true });
+        db.Roles.AddRange(new IdentityRole { Id = "bm-student", Name = AppRoles.Student, NormalizedName = "STUDENT" }, new IdentityRole { Id = "bm-tutor", Name = AppRoles.Tutor, NormalizedName = "TUTOR" });
+        db.UserRoles.AddRange(new IdentityUserRole<string> { UserId = "student-a", RoleId = "bm-student" }, new IdentityUserRole<string> { UserId = "student-b", RoleId = "bm-tutor" }, new IdentityUserRole<string> { UserId = "student-c", RoleId = "bm-student" });
+        db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor" });
+        var booking = new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = 2000000000, DurationMinutes = 30, Status = BookingStatus.Accepted };
+        db.BookingRequests.Add(booking); await db.SaveChangesAsync();
+        static BookingMessagesController AsUser(ApplicationDbContext database, string id, string role)
+        {
+            var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, role)], "test")) };
+            return new BookingMessagesController(database) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+        }
+        var owner = AsUser(db, "student-a", AppRoles.Student);
+        var tutor = AsUser(db, "student-b", AppRoles.Tutor);
+        var outsider = AsUser(db, "student-c", AppRoles.Student);
+        Require(await outsider.Thread(booking.Id) is NotFoundResult && await outsider.Send(booking.Id, "Other fictional text") is NotFoundResult, "Outsider accessed a session thread.");
+        Require(await owner.Send(booking.Id, " Fictional message ") is RedirectToActionResult, "Participant could not send.");
+        var sent = await db.BookingMessages.AsNoTracking().SingleAsync();
+        Require(sent.SenderUserId == "student-a" && sent.Body == "Fictional message", "Sender or text was incorrect.");
+        var thread = (await tutor.Thread(booking.Id) as ViewResult)?.Model as BookingConversationPage;
+        Require(thread is not null && thread.Messages.Count == 1 && thread.Messages[0].Id == sent.Id, "Tutor could not read accepted session message.");
+        Require(await tutor.Delete(sent.Id, true) is NotFoundResult && await owner.Delete(sent.Id, false) is BadRequestResult, "Sender deletion protections failed.");
+        await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Cancelled));
+        Require(await tutor.Thread(booking.Id) is NotFoundResult && await owner.Send(booking.Id, "After cancel") is NotFoundResult, "Closed session allowed thread access or send.");
+        await db.UserRoles.Where(x => x.UserId == "student-a" && x.RoleId == "bm-student").ExecuteDeleteAsync();
+        var retained = (await owner.MySent() as ViewResult)?.Model as OwnBookingMessagesPage;
+        Require(retained is not null && retained.Messages.Count == 1, "Sender could not find retained messages after role removal.");
+        Require(await owner.Delete(sent.Id, true) is RedirectToActionResult && !await db.BookingMessages.AsNoTracking().AnyAsync(), "Sender could not delete retained message.");
+        Require(Attribute.IsDefined(typeof(BookingMessagesController).GetMethod("Send")!, typeof(ValidateAntiForgeryTokenAttribute)) && Attribute.IsDefined(typeof(BookingMessagesController).GetMethod("Delete")!, typeof(ValidateAntiForgeryTokenAttribute)), "Message antiforgery declaration missing.");
     }
 }
 static TutorsController Tutors(ApplicationDbContext db, string id)
