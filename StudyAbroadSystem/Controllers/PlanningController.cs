@@ -45,6 +45,25 @@ public class PlanningController(ApplicationDbContext db) : Controller
         return RedirectToAction(nameof(Index));
     }
 
+    [HttpPost, ValidateAntiForgeryToken]
+    public async Task<IActionResult> AddStarterChecklist(PlanningCategory category)
+    {
+        var userId = CurrentUserId;
+        if (userId is null) return Forbid();
+        if (!ModelState.IsValid) return BadRequest();
+        string[]? titles = category switch
+        {
+            PlanningCategory.TestPreparation => ["Check accepted tests with the institution", "Plan practice sessions", "Check registration instructions with the test provider"],
+            PlanningCategory.SopReview => ["Check the institution's statement instructions", "Plan a personal outline outside this application", "Arrange independent feedback and revise"],
+            _ => null
+        };
+        if (titles is null) return BadRequest();
+        db.PlanningEntries.AddRange(titles.Select(title => new PlanningEntry { UserId = userId, Category = category, Title = title }));
+        await db.SaveChangesAsync();
+        TempData["Notice"] = "Three personal reminders were added. Check requirements independently; these are not a service or official checklist.";
+        return RedirectToAction(nameof(Index), new { category });
+    }
+
     [HttpGet] public async Task<IActionResult> Edit(int id)
     {
         var userId = CurrentUserId;

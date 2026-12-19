@@ -53,6 +53,7 @@ await Run("programme discovery combines search, destination and level filters", 
 await Run("planning edit enforces ownership and validates input", PlanningEditOwnership);
 await Run("percentage comparison validates user-supplied values", PercentageComparisonValidation);
 await Run("practice records are owner scoped and validated", PracticeRecordsAreOwnerScoped);
+await Run("starter checklist is limited to the authenticated owner and allowed categories", PlanningStarterChecklist);
 Console.WriteLine($"{total - failures.Count}/{total} checks passed.");
 if (failures.Count > 0) { foreach (var failure in failures) Console.Error.WriteLine(failure); return 1; }
 return 0;
@@ -816,6 +817,22 @@ static async Task PracticeRecordsAreOwnerScoped()
         Require(page is not null && page.Attempts.Count == 1 && page.Attempts[0].UserId == "student-a" && page.Attempts[0].Label == "Example", "Practice records are not owner scoped.");
         Require(typeof(PracticeController).GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Student role declaration missing.");
         Require(Attribute.IsDefined(typeof(PracticeController).GetMethod("Create")!, typeof(ValidateAntiForgeryTokenAttribute)), "Antiforgery declaration missing.");
+    }
+}
+
+static async Task PlanningStarterChecklist()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "student-a"), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+        var controller = new PlanningController(db) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+        Require(await controller.AddStarterChecklist(PlanningCategory.Eligibility) is BadRequestResult, "Unsupported checklist was accepted.");
+        Require(await db.PlanningEntries.CountAsync() == 0, "Unsupported category created records.");
+        Require(await controller.AddStarterChecklist(PlanningCategory.SopReview) is RedirectToActionResult, "Checklist was not added.");
+        var entries = await db.PlanningEntries.AsNoTracking().ToListAsync();
+        Require(entries.Count == 3 && entries.All(x => x.UserId == "student-a" && x.Category == PlanningCategory.SopReview && x.Status == PlanningStatus.NotStarted), "Checklist was not scoped to its owner and category.");
+        Require(Attribute.IsDefined(typeof(PlanningController).GetMethod("AddStarterChecklist")!, typeof(ValidateAntiForgeryTokenAttribute)), "Antiforgery declaration missing.");
     }
 }
 
