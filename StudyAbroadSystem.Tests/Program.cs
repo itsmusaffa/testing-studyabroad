@@ -729,6 +729,10 @@ static async Task SandboxPriceSnapshotsAreScoped()
         handler.Body = Payload("FICTIONAL-VAL", risk: "1");
         Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.NeedsReview && !await db.SandboxValidationEvidence.AnyAsync(), "Risky response created evidence.");
         handler.Body = Payload("FICTIONAL-VAL");
+        handler.BeforeResponse = async () => { await db.SandboxPriceSnapshots.Where(x => x.Id == snapshot.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.AmountPaisa, 25100L)); };
+        Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.Rejected && !await db.SandboxValidationEvidence.AnyAsync(), "Changed snapshot produced evidence.");
+        handler.BeforeResponse = null;
+        await db.SandboxPriceSnapshots.Where(x => x.Id == snapshot.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.AmountPaisa, 25000L));
         Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.RecordedForReview, "Matching synthetic evidence was not recorded for review.");
         handler.Body = Payload("FICTIONAL-VAL", status: "VALIDATED");
         Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.Duplicate, "Duplicate evidence was not idempotent.");
@@ -1876,12 +1880,14 @@ sealed class SyntheticValidationHandler : HttpMessageHandler
     public string? LastHost { get; private set; }
     public string? LastPath { get; private set; }
     public int Calls { get; private set; }
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    public Func<Task>? BeforeResponse { get; set; }
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Calls++;
         LastHost = request.RequestUri?.Host;
         LastPath = request.RequestUri?.AbsolutePath;
-        return Task.FromResult(new HttpResponseMessage(StatusCode) { Content = new StringContent(Body) });
+        if (BeforeResponse is not null) await BeforeResponse();
+        return new HttpResponseMessage(StatusCode) { Content = new StringContent(Body) };
     }
 }
 
