@@ -19,18 +19,18 @@ public class BookingsController(ApplicationDbContext db) : Controller
         seconds = new DateTimeOffset(DateTime.SpecifyKind(date, DateTimeKind.Utc)).ToUnixTimeSeconds();
         return seconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds();
     }
-    [HttpGet, Authorize(Roles = AppRoles.Student)] public IActionResult Request(string? tutorUserId)
+    [HttpGet, ActionName("Request"), Authorize(Roles = AppRoles.Student)] public IActionResult RequestSession(string? tutorUserId)
     {
         if (string.IsNullOrWhiteSpace(tutorUserId) || tutorUserId.Length > 450) return BadRequest();
-        return View(new BookingInput { TutorUserId = tutorUserId });
+        return View("Request", new BookingInput { TutorUserId = tutorUserId });
     }
-    [HttpPost, Authorize(Roles = AppRoles.Student), ValidateAntiForgeryToken] public async Task<IActionResult> Request(BookingInput input)
+    [HttpPost, ActionName("Request"), Authorize(Roles = AppRoles.Student), ValidateAntiForgeryToken] public async Task<IActionResult> RequestSession(BookingInput input)
     {
         var userId = CurrentUserId; if (userId is null) return Forbid();
         if (input.TutorUserId == userId) ModelState.AddModelError("", "You cannot request a session with yourself.");
         if (input.DurationMinutes is < 1 or > 1440) ModelState.AddModelError(nameof(input.DurationMinutes), "Duration must be between 1 and 1,440 minutes.");
         if (!TryFutureUtc(input.StartUtc, out var start)) ModelState.AddModelError(nameof(input.StartUtc), "Enter a future UTC date and time.");
-        if (!ModelState.IsValid) return View(input);
+        if (!ModelState.IsValid) return View("Request", input);
         if (!await db.TutorProfiles.AnyAsync(x => x.UserId == input.TutorUserId && x.IsDiscoverable)) return NotFound();
         db.BookingRequests.Add(new BookingRequest { StudentUserId = userId, TutorUserId = input.TutorUserId, StartUnixSeconds = start, DurationMinutes = input.DurationMinutes });
         db.UserNotifications.Add(new UserNotification { RecipientUserId = input.TutorUserId, Target = NotificationTarget.TutorBookings, Message = "A student requested a session." });

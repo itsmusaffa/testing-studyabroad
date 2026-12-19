@@ -54,6 +54,7 @@ await Run("planning edit enforces ownership and validates input", PlanningEditOw
 await Run("percentage comparison validates user-supplied values", PercentageComparisonValidation);
 await Run("practice records are owner scoped and validated", PracticeRecordsAreOwnerScoped);
 await Run("starter checklist is limited to the authenticated owner and allowed categories", PlanningStarterChecklist);
+await Run("booking request actions preserve their route and request view", BookingRequestActionNames);
 Console.WriteLine($"{total - failures.Count}/{total} checks passed.");
 if (failures.Count > 0) { foreach (var failure in failures) Console.Error.WriteLine(failure); return 1; }
 return 0;
@@ -833,6 +834,24 @@ static async Task PlanningStarterChecklist()
         var entries = await db.PlanningEntries.AsNoTracking().ToListAsync();
         Require(entries.Count == 3 && entries.All(x => x.UserId == "student-a" && x.Category == PlanningCategory.SopReview && x.Status == PlanningStatus.NotStarted), "Checklist was not scoped to its owner and category.");
         Require(Attribute.IsDefined(typeof(PlanningController).GetMethod("AddStarterChecklist")!, typeof(ValidateAntiForgeryTokenAttribute)), "Antiforgery declaration missing.");
+    }
+}
+
+static async Task BookingRequestActionNames()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var controller = Bookings(db, "student-a", AppRoles.Student);
+        var get = controller.RequestSession("student-b") as ViewResult;
+        Require(get?.ViewName == "Request" && get.Model is BookingInput { TutorUserId: "student-b" }, "GET did not retain the request view.");
+        var invalid = await controller.RequestSession(new BookingInput { TutorUserId = "student-b", StartUtc = "invalid", DurationMinutes = 30 }) as ViewResult;
+        Require(invalid?.ViewName == "Request", "Invalid POST did not retain the request view.");
+        var getMethod = typeof(BookingsController).GetMethod("RequestSession", [typeof(string)])!;
+        var postMethod = typeof(BookingsController).GetMethod("RequestSession", [typeof(BookingInput)])!;
+        Require(getMethod.GetCustomAttributes(typeof(ActionNameAttribute), true).OfType<ActionNameAttribute>().Any(a => a.Name == "Request"), "GET route name changed.");
+        Require(postMethod.GetCustomAttributes(typeof(ActionNameAttribute), true).OfType<ActionNameAttribute>().Any(a => a.Name == "Request"), "POST route name changed.");
+        Require(Attribute.IsDefined(postMethod, typeof(ValidateAntiForgeryTokenAttribute)), "POST antiforgery declaration missing.");
     }
 }
 
