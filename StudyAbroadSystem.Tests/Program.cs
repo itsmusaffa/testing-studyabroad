@@ -44,6 +44,7 @@ await Run("role removal blocks active work, hides profiles and rotates security 
 await Run("sandbox tutor rate decisions require eligible tutor and current version", TutorRateApproval);
 await Run("fictional sandbox estimates use current approved rates and booking ownership", SandboxQuotesAreScoped);
 await Run("sandbox validation rejects untrusted or inconsistent provider responses", SandboxValidationIsFailClosed);
+await Run("unwired sandbox callback parser rejects ambiguous identifiers", SandboxCallbackParsing);
 await Run("sandbox snapshots and inert intents enforce ownership and repeat handling", SandboxPriceSnapshotsAreScoped);
 await Run("sandbox session client rejects unsafe redirects and ambiguous responses", SandboxSessionIsFailClosed);
 await Run("local FAQ returns no invented answer for unknown search", FaqUnknownReturnsEmpty);
@@ -712,6 +713,20 @@ static async Task SandboxPriceSnapshotsAreScoped()
         Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, restoredRate.Id, booking.StartUnixSeconds, 30) is null, "Cancelled booking was captured.");
         Require(await db.SandboxPriceSnapshots.CountAsync() == 2, "Rejected requests changed stored snapshots.");
     }
+}
+static Task SandboxCallbackParsing()
+{
+    static FormCollection Form(params (string Key, Microsoft.Extensions.Primitives.StringValues Value)[] entries) =>
+        new(entries.ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal));
+    Require(SandboxCallbackFields.TryRead(Form(("tran_id", "SYNTHETIC-TXN"), ("val_id", "SYNTHETIC-VAL"), ("status", "VALID")), out var fields) && fields?.TransactionId == "SYNTHETIC-TXN" && fields.ValidationId == "SYNTHETIC-VAL", "Synthetic callback identifiers were not read.");
+    Require(!SandboxCallbackFields.TryRead(null, out _) && !SandboxCallbackFields.TryRead(Form(("tran_id", "SYNTHETIC-TXN")), out _), "Missing form or identifier was accepted.");
+    Require(!SandboxCallbackFields.TryRead(Form(("tran_id", new Microsoft.Extensions.Primitives.StringValues(new[] { "FIRST", "SECOND" })), ("val_id", "VAL")), out _), "Repeated identifier was accepted.");
+    Require(!SandboxCallbackFields.TryRead(Form(("tran_id", "FIRST"), ("TRAN_ID", "SECOND"), ("val_id", "VAL")), out _), "Case-variant duplicate identifier was accepted.");
+    Require(!SandboxCallbackFields.TryRead(Form(("tran_id", "bad value"), ("val_id", "VAL")), out _) && !SandboxCallbackFields.TryRead(Form(("tran_id", new string('A', 31)), ("val_id", "VAL")), out _), "Unsafe identifier was accepted.");
+    Require(!SandboxCallbackFields.TryRead(Form(("tran_id", "TXN"), ("val_id", "VAL"), ("extra", new string('x', 2049))), out _), "Oversized field was accepted.");
+    var many = Enumerable.Range(0, 33).Select(i => ($"field{i}", new Microsoft.Extensions.Primitives.StringValues("x"))).ToArray();
+    Require(!SandboxCallbackFields.TryRead(Form(many), out _), "Too many fields were accepted.");
+    return Task.CompletedTask;
 }
 static async Task SandboxValidationIsFailClosed()
 {
