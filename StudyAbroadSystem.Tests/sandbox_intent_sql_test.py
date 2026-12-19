@@ -12,6 +12,13 @@ parameters = {"transactionId": "transaction", "now": "created", "snapshotKey": "
               "AppRoles.Tutor": "tutor_role"}
 assert set(re.findall(r"\{([^{}]+)\}", sql)) == set(parameters), "unexpected SQL placeholders"
 sql = re.sub(r"\{([^{}]+)\}", lambda m: ":" + parameters[m.group(1)], sql)
+lookup_match = re.search(r'FromSqlInterpolated\(\$@"(.*?)"\)', source, re.S)
+assert lookup_match, "intent lookup SQL not found"
+lookup = lookup_match.group(1)
+lookup_parameters = {"snapshotKey": "snapshot", "ownerId": "owner", "(int)BookingStatus.Accepted": "accepted",
+                     "lookupSeconds": "now", "AppRoles.Tutor": "tutor_role"}
+assert set(re.findall(r"\{([^{}]+)\}", lookup)) == set(lookup_parameters), "unexpected lookup placeholders"
+lookup = re.sub(r"\{([^{}]+)\}", lambda m: ":" + lookup_parameters[m.group(1)], lookup)
 
 with sqlite3.connect(":memory:") as db:
     db.executescript("""
@@ -37,9 +44,26 @@ with sqlite3.connect(":memory:") as db:
     assert db.execute(sql, {**args, "transaction": "fictional-transaction-2"}).rowcount == 0
     assert db.execute(sql, {**args, "transaction": "fictional-transaction-3", "snapshot": "b" * 32}).rowcount == 0
     assert db.execute("SELECT BookingRequestId, SandboxPriceSnapshotId, TransactionId FROM SandboxPaymentIntents").fetchall() == [(1, 1, "fictional-transaction-1")]
+    assert len(db.execute(lookup, args).fetchall()) == 1
+    assert not db.execute(lookup, {**args, "owner": "fictional-other"}).fetchall()
+    assert not db.execute(lookup, {**args, "snapshot": "b" * 32}).fetchall()
+    db.execute("UPDATE BookingRequests SET Status = 4 WHERE Id = 1")
+    assert not db.execute(lookup, args).fetchall()
+    db.execute("UPDATE BookingRequests SET Status = 2, DurationMinutes = 31 WHERE Id = 1")
+    assert not db.execute(lookup, args).fetchall()
+    db.execute("UPDATE BookingRequests SET DurationMinutes = 30 WHERE Id = 1")
+    db.execute("UPDATE AspNetUsers SET EmailConfirmed = 0 WHERE Id = 'fictional-tutor'")
+    assert not db.execute(lookup, args).fetchall()
+    db.execute("UPDATE AspNetUsers SET EmailConfirmed = 1 WHERE Id = 'fictional-tutor'")
+    db.execute("DELETE FROM AspNetUserRoles")
+    assert not db.execute(lookup, args).fetchall()
+    db.execute("INSERT INTO AspNetUserRoles VALUES ('fictional-tutor', 'fictional-role')")
+    assert not db.execute(lookup, {**args, "now": 2000}).fetchall()
+    assert len(db.execute(lookup, args).fetchall()) == 1
     db.execute("INSERT INTO BookingRequests VALUES (2, 'fictional-student', 'fictional-tutor', 2, 2000, 30)")
     db.execute("INSERT INTO SandboxPriceSnapshots VALUES (3, ?, 2, 'fictional-student', 1, 2000, 30, 500, 25000)", ("c" * 32,))
     db.execute("INSERT INTO TutorRateDecisions VALUES (2, 'fictional-tutor', NULL)")
+    assert not db.execute(lookup, args).fetchall()
     assert db.execute(sql, {**args, "transaction": "fictional-transaction-4", "snapshot": "c" * 32}).rowcount == 0
     assert db.execute("SELECT COUNT(*) FROM SandboxPaymentIntents").fetchone()[0] == 1
 print("PASS: synthetic in-memory intent INSERT SQL (not EF, concurrency or payment)")

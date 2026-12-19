@@ -655,6 +655,18 @@ static async Task SandboxPriceSnapshotsAreScoped()
         var anotherKey = await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30);
         Require(anotherKey is not null && await SandboxPaymentIntentService.PrepareAsync(db, "student-a", anotherKey) is null, "A different snapshot created a second intent for one booking.");
         Require(await db.SandboxPaymentIntents.CountAsync() == 1, "Duplicate intents were persisted.");
+        await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Cancelled));
+        Require(await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key) is null, "Cancelled booking returned a stale intent.");
+        await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Accepted).SetProperty(x => x.DurationMinutes, 45));
+        Require(await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key) is null, "Rescheduled booking returned a stale intent.");
+        await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.DurationMinutes, 30));
+        await db.Users.Where(x => x.Id == tutor.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailConfirmed, false));
+        Require(await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key) is null, "Unconfirmed tutor returned an intent.");
+        await db.Users.Where(x => x.Id == tutor.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailConfirmed, true));
+        await db.UserRoles.Where(x => x.UserId == tutor.Id && x.RoleId == "snapshot-tutor-role").ExecuteDeleteAsync();
+        Require(await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key) is null, "Removed tutor role returned an intent.");
+        await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO [AspNetUserRoles] ([UserId], [RoleId]) VALUES ({tutor.Id}, {"snapshot-tutor-role"})");
+        Require((await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key))?.Id == firstIntent!.Id, "Current replay did not retain the intent.");
         string Payload(string val, string amount = "250.00", string status = "VALID", string risk = "0") =>
             $"{{\"status\":\"{status}\",\"tran_id\":\"{firstIntent!.TransactionId}\",\"val_id\":\"{val}\",\"currency_type\":\"BDT\",\"currency_amount\":\"{amount}\",\"risk_level\":\"{risk}\"}}";
         var handler = new SyntheticValidationHandler { Body = Payload("FICTIONAL-VAL", amount: "251.00") };
@@ -670,6 +682,7 @@ static async Task SandboxPriceSnapshotsAreScoped()
         handler.Body = Payload("OTHER-VAL");
         Require(await Record("OTHER-VAL") == SandboxEvidenceResult.Conflict && await db.SandboxValidationEvidence.CountAsync() == 1, "Conflicting validation created evidence.");
         db.TutorRateDecisions.Add(new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = null }); await db.SaveChangesAsync();
+        Require(await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key) is null, "Revoked rate returned a stale intent.");
         Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30) is null, "Revoked rate was captured.");
         var smallRate = new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = 1 };
         db.TutorRateDecisions.Add(smallRate); await db.SaveChangesAsync();
