@@ -61,6 +61,7 @@ await Run("tutor profile visibility is controlled by its owner", TutorProfileVis
 await Run("alumni profile defaults to private for its owner", AlumniProfileIsOwnerScoped);
 await Run("comparison includes only the current student's shortlist", ComparisonIsOwnerScoped);
 await Run("experience posts respect ownership and discoverability", ExperiencesRespectPrivacy);
+await Run("own experience pages expose older posts without other authors", OwnExperiencePagination);
 await Run("former alumni can privately review and delete their retained posts", RetainedExperiencePrivacy);
 await Run("admin verification requires a different confirmed alumni account", AlumniVerificationIsAudited);
 await Run("document metadata is owner scoped and stale edits are rejected", DocumentMetadataOwnership);
@@ -1101,6 +1102,29 @@ static async Task RetainedExperiencePrivacy()
         Require(await owner.Delete(post.Id, post.UpdatedAtUtc, true) is RedirectToActionResult && await db.AlumniExperiences.AsNoTracking().AnyAsync(x => x.Id == post.Id), "Stale deletion removed a post.");
         Require(await owner.Delete(post.Id, newVersion, true, cursor) is RedirectToActionResult && !await db.AlumniExperiences.AsNoTracking().AnyAsync(x => x.Id == post.Id), "Owner could not delete their retained post.");
         Require(Attribute.IsDefined(typeof(RetainedExperiencesController), typeof(AuthorizeAttribute)) && Attribute.IsDefined(typeof(RetainedExperiencesController).GetMethod("Delete")!, typeof(ValidateAntiForgeryTokenAttribute)), "Retained post authorization declarations are missing.");
+    }
+}
+static async Task OwnExperiencePagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.AlumniProfiles.AddRange(new AlumniProfile { UserId = "student-a", DisplayName = "Fictional A" }, new AlumniProfile { UserId = "student-b", DisplayName = "Fictional B" });
+        await db.SaveChangesAsync();
+        for (var i = 0; i < 105; i++) db.AlumniExperiences.Add(new AlumniExperience { AuthorUserId = "student-a", Title = $"Fictional post {i}", Body = "Synthetic text" });
+        db.AlumniExperiences.Add(new AlumniExperience { AuthorUserId = "student-b", Title = "Other author's post", Body = "Other fictional text" });
+        await db.SaveChangesAsync();
+        var owner = Experiences(db, "student-a");
+        var first = (await owner.MyPosts() as ViewResult)?.Model as OwnExperiencePage;
+        Require(first is not null && first.Posts.Count == 100 && first.NextBeforeId.HasValue && first.Posts.All(x => x.AuthorUserId == "student-a"), "Own first page was incorrect or leaked another author's post.");
+        var cursor = first!.NextBeforeId!.Value;
+        db.AlumniExperiences.Add(new AlumniExperience { AuthorUserId = "student-a", Title = "New fictional post", Body = "Synthetic text" }); await db.SaveChangesAsync();
+        var older = (await owner.MyPosts(cursor) as ViewResult)?.Model as OwnExperiencePage;
+        Require(older is not null && older.Posts.Count == 5 && !older.NextBeforeId.HasValue && older.Posts.All(x => x.Id < cursor && x.AuthorUserId == "student-a"), "Older own posts were inaccessible or shifted.");
+        var post = older!.Posts[0];
+        Require(await Experiences(db, "student-b").Delete(post.Id, post.UpdatedAtUtc, true) is NotFoundResult, "Another author deleted an older post.");
+        Require(await owner.Delete(post.Id, post.UpdatedAtUtc, true) is RedirectToActionResult && !await db.AlumniExperiences.AsNoTracking().AnyAsync(x => x.Id == post.Id), "Owner could not delete older post.");
+        Require(await owner.MyPosts(0) is BadRequestResult, "Invalid cursor was accepted.");
     }
 }
 static async Task ExperiencesRespectPrivacy()

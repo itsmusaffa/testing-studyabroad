@@ -41,10 +41,16 @@ public class ExperiencesController(ApplicationDbContext db) : Controller
         TempData["Notice"] = "Your experience was saved. It appears only while your alumni profile is discoverable.";
         return RedirectToAction(nameof(MyPosts));
     }
-    [HttpGet, Authorize(Roles = AppRoles.Alumni)] public async Task<IActionResult> MyPosts()
+    [HttpGet, Authorize(Roles = AppRoles.Alumni)] public async Task<IActionResult> MyPosts(int? beforeId = null)
     {
         var id = CurrentUserId; if (id is null) return Forbid();
-        return View(await db.AlumniExperiences.AsNoTracking().Where(x => x.AuthorUserId == id).OrderByDescending(x => x.Id).Take(100).ToListAsync());
+        if (!ModelState.IsValid || (beforeId.HasValue && beforeId.Value < 1)) return BadRequest();
+        var query = db.AlumniExperiences.AsNoTracking().Where(x => x.AuthorUserId == id);
+        if (beforeId.HasValue) query = query.Where(x => x.Id < beforeId.Value);
+        var posts = await query.OrderByDescending(x => x.Id).Take(101).ToListAsync();
+        var hasMore = posts.Count > 100;
+        if (hasMore) posts.RemoveAt(100);
+        return View(new OwnExperiencePage { Posts = posts, BeforeId = beforeId, NextBeforeId = hasMore ? posts[^1].Id : null });
     }
     [HttpGet, Authorize(Roles = AppRoles.Alumni)] public async Task<IActionResult> Edit(int id)
     {
