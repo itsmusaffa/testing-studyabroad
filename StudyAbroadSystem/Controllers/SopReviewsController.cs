@@ -1,0 +1,115 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using StudyAbroadSystem.Data;
+using StudyAbroadSystem.Models;
+using StudyAbroadSystem.ViewModels;
+
+namespace StudyAbroadSystem.Controllers;
+
+[Authorize]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+public class SopReviewsController(ApplicationDbContext db) : Controller
+{
+    private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
+
+    [HttpGet, Authorize(Roles = AppRoles.Student)] public async Task<IActionResult> Share(int id)
+    {
+        var userId = CurrentUserId; if (userId is null) return Forbid();
+        var draft = await db.SopDrafts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.UserId == userId);
+        if (draft is null) return NotFound();
+        var tutors = await db.TutorProfiles.AsNoTracking().Where(x => x.IsDiscoverable && x.UserId != userId && x.User.EmailConfirmed &&
+            db.UserRoles.Any(ur => ur.UserId == x.UserId && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Tutor)))
+            .OrderBy(x => x.DisplayName).Take(100).ToListAsync();
+        var requests = await db.SopReviewRequests.AsNoTracking().Where(x => x.SopDraftId == id && x.Draft.UserId == userId)
+            .Include(x => x.Tutor).OrderByDescending(x => x.Id).Take(100).ToListAsync();
+        return View(new SopReviewSharePage { Draft = draft, Tutors = tutors, Requests = requests });
+    }
+
+    [HttpPost, Authorize(Roles = AppRoles.Student), ValidateAntiForgeryToken] public async Task<IActionResult> Invite(int draftId, string? tutorUserId)
+    {
+        var userId = CurrentUserId; if (userId is null) return Forbid();
+        if (!ModelState.IsValid || draftId < 1 || string.IsNullOrWhiteSpace(tutorUserId) || tutorUserId.Length > 450 || tutorUserId == userId) return BadRequest();
+        if (!await db.SopDrafts.AnyAsync(x => x.Id == draftId && x.UserId == userId)) return NotFound();
+        var available = await db.TutorProfiles.AnyAsync(x => x.UserId == tutorUserId && x.IsDiscoverable && x.User.EmailConfirmed &&
+            db.UserRoles.Any(ur => ur.UserId == x.UserId && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Tutor)));
+        if (!available) return NotFound();
+        var request = new SopReviewRequest { SopDraftId = draftId, TutorUserId = tutorUserId };
+        db.SopReviewRequests.Add(request);
+        try { await db.SaveChangesAsync(); TempData["Notice"] = "Review request sent in this application. No payment or email was sent."; }
+        catch (DbUpdateException ex) when (ex.InnerException is SqliteException { SqliteExtendedErrorCode: 2067 })
+        {
+            db.Entry(request).State = EntityState.Detached;
+            if (!await db.SopReviewRequests.AsNoTracking().AnyAsync(x => x.SopDraftId == draftId && x.Draft.UserId == userId && x.TutorUserId == tutorUserId && (x.Status == SopReviewStatus.Pending || x.Status == SopReviewStatus.Accepted))) throw;
+            TempData["Notice"] = "A pending or accepted review request already exists.";
+        }
+        return RedirectToAction(nameof(Share), new { id = draftId });
+    }
+
+    [HttpPost, Authorize(Roles = AppRoles.Student), ValidateAntiForgeryToken] public async Task<IActionResult> Revoke(int id)
+    {
+        var userId = CurrentUserId; if (userId is null) return Forbid();
+        var now = DateTimeOffset.UtcNow;
+        var changed = await db.SopReviewRequests.Where(x => x.Id == id && x.Draft.UserId == userId &&
+            (x.Status == SopReviewStatus.Pending || x.Status == SopReviewStatus.Accepted || x.Status == SopReviewStatus.Completed))
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, SopReviewStatus.Revoked).SetProperty(x => x.UpdatedAtUtc, now));
+        if (changed != 1) return NotFound();
+        TempData["Notice"] = "Review access was revoked. Any feedback remains visible to you until the draft is deleted.";
+        return RedirectToAction("Index", "Sop");
+    }
+
+    [HttpGet, Authorize(Roles = AppRoles.Tutor)] public async Task<IActionResult> Inbox()
+    {
+        var userId = CurrentUserId; if (userId is null) return Forbid();
+        return View(await db.SopReviewRequests.AsNoTracking().Where(x => x.TutorUserId == userId &&
+            (x.Status == SopReviewStatus.Pending || x.Status == SopReviewStatus.Accepted || x.Status == SopReviewStatus.Completed))
+            .OrderByDescending(x => x.Id).Take(100)
+            .Select(x => new SopReviewInboxItem { Id = x.Id, DraftTitle = x.Draft.Title, Status = x.Status }).ToListAsync());
+    }
+    [HttpPost, Authorize(Roles = AppRoles.Tutor), ValidateAntiForgeryToken] public async Task<IActionResult> Respond(int id, SopReviewStatus decision)
+    {
+        var userId = CurrentUserId; if (userId is null) return Forbid();
+        if (!ModelState.IsValid || (decision != SopReviewStatus.Accepted && decision != SopReviewStatus.Declined)) return BadRequest();
+        var now = DateTimeOffset.UtcNow;
+        var changed = await db.SopReviewRequests.Where(x => x.Id == id && x.TutorUserId == userId && x.Status == SopReviewStatus.Pending)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, decision).SetProperty(x => x.UpdatedAtUtc, now));
+        if (changed != 1) return NotFound();
+        TempData["Notice"] = "Review request updated. No payment was taken.";
+        return RedirectToAction(nameof(Inbox));
+    }
+    private async Task<SopReviewRequest?> AcceptedFor(int id, string userId) => await db.SopReviewRequests.AsNoTracking()
+        .Where(x => x.Id == id && x.TutorUserId == userId && x.Status == SopReviewStatus.Accepted)
+        .Include(x => x.Draft).SingleOrDefaultAsync();
+
+    [HttpGet, Authorize(Roles = AppRoles.Tutor)] public async Task<IActionResult> Review(int id)
+    {
+        var userId = CurrentUserId; if (userId is null) return Forbid();
+        var request = await AcceptedFor(id, userId); if (request is null) return NotFound();
+        return View(new SopReviewFeedbackPage { Request = request, Input = new SopReviewFeedbackInput { Id = id, ExpectedRevision = request.Draft.Revision } });
+    }
+    [HttpPost, Authorize(Roles = AppRoles.Tutor), ValidateAntiForgeryToken] public async Task<IActionResult> SubmitFeedback(SopReviewFeedbackInput input)
+    {
+        var userId = CurrentUserId; if (userId is null) return Forbid();
+        var request = await AcceptedFor(input.Id, userId); if (request is null) return NotFound();
+        input.Feedback = input.Feedback?.Trim() ?? "";
+        if (input.Feedback.Length is 0 or > 3000) ModelState.AddModelError(nameof(input.Feedback), "Enter feedback of up to 3,000 characters.");
+        if (input.ExpectedRevision < 1) ModelState.AddModelError("", "The draft revision is invalid.");
+        if (!ModelState.IsValid) return View("Review", new SopReviewFeedbackPage { Request = request, Input = input });
+        var now = DateTimeOffset.UtcNow;
+        // The write itself rechecks reviewer, active consent and draft revision.
+        var changed = await db.SopReviewRequests.Where(x => x.Id == input.Id && x.TutorUserId == userId && x.Status == SopReviewStatus.Accepted && x.Draft.Revision == input.ExpectedRevision)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Feedback, input.Feedback).SetProperty(x => x.ReviewedRevision, input.ExpectedRevision)
+                .SetProperty(x => x.Status, SopReviewStatus.Completed).SetProperty(x => x.UpdatedAtUtc, now));
+        if (changed == 0)
+        {
+            request = await AcceptedFor(input.Id, userId);
+            if (request is null) return NotFound();
+            ModelState.AddModelError("", "The draft changed. Copy your feedback, then reopen the current draft before submitting.");
+            return View("Review", new SopReviewFeedbackPage { Request = request, Input = input });
+        }
+        TempData["Notice"] = "Feedback saved for the student. No payment or email was sent.";
+        return RedirectToAction(nameof(Inbox));
+    }
+}

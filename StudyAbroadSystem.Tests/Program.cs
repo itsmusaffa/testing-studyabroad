@@ -59,6 +59,7 @@ await Run("fictional SOP drafts are owner scoped and reject stale edits", SopDra
 await Run("fictional SOP export and deletion require ownership and current revision", SopExportAndDeletion);
 await Run("practice edit and delete enforce ownership and original values", PracticeEditAndDelete);
 await Run("admin audit history is paginated and restricted", AdminAuditPagination);
+await Run("fictional SOP review requires consent and current draft revision", SopReviewConsentAndRevision);
 Console.WriteLine($"{total - failures.Count}/{total} checks passed.");
 if (failures.Count > 0) { foreach (var failure in failures) Console.Error.WriteLine(failure); return 1; }
 return 0;
@@ -958,6 +959,52 @@ static async Task AdminAuditPagination()
         Require(second is not null && second.Entries.Count == 5 && !second.NextBeforeId.HasValue, "Second audit page is incorrect.");
         Require(await controller.Audit(0) is BadRequestResult, "Invalid cursor was accepted.");
         Require(typeof(AdminController).GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Admin), "Admin role declaration missing.");
+    }
+}
+
+static async Task SopReviewConsentAndRevision()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var tutorUser = await db.Users.SingleAsync(x => x.Id == "student-b"); tutorUser.EmailConfirmed = true;
+        db.Users.Add(new ApplicationUser { Id = "student-c", UserName = "c@example.invalid" });
+        db.Roles.Add(new IdentityRole { Id = "role-tutor", Name = AppRoles.Tutor, NormalizedName = AppRoles.Tutor.ToUpperInvariant() });
+        db.UserRoles.Add(new IdentityUserRole<string> { UserId = "student-b", RoleId = "role-tutor" });
+        db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor", IsDiscoverable = true });
+        var draft = new SopDraft { UserId = "student-a", Title = "Sample", Body = "Fictional draft" };
+        db.SopDrafts.Add(draft); await db.SaveChangesAsync();
+        static SopReviewsController AsUser(ApplicationDbContext database, string id, string role)
+        {
+            var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, role)], "test")) };
+            return new SopReviewsController(database) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+        }
+        var student = AsUser(db, "student-a", AppRoles.Student);
+        var outsider = AsUser(db, "student-c", AppRoles.Student);
+        var tutor = AsUser(db, "student-b", AppRoles.Tutor);
+        Require(await outsider.Invite(draft.Id, "student-b") is NotFoundResult, "Outsider could invite a tutor to someone else's draft.");
+        Require(await student.Invite(draft.Id, "student-b") is RedirectToActionResult, "Review invitation failed.");
+        var review = await db.SopReviewRequests.AsNoTracking().SingleAsync();
+        Require(await tutor.Review(review.Id) is NotFoundResult, "Pending request exposed the draft body.");
+        Require(await outsider.Revoke(review.Id) is NotFoundResult, "Outsider could revoke the request.");
+        Require(await tutor.Respond(review.Id, SopReviewStatus.Accepted) is RedirectToActionResult, "Tutor acceptance failed.");
+        Require(await tutor.Review(review.Id) is ViewResult, "Accepted reviewer could not open the draft.");
+        Require(await student.Revoke(review.Id) is RedirectToActionResult && await tutor.Review(review.Id) is NotFoundResult, "Revoked active access remained available.");
+        Require(await student.Invite(draft.Id, "student-b") is RedirectToActionResult, "Re-invitation after revocation failed.");
+        review = await db.SopReviewRequests.AsNoTracking().OrderByDescending(x => x.Id).FirstAsync();
+        Require(await tutor.Respond(review.Id, SopReviewStatus.Accepted) is RedirectToActionResult, "Second acceptance failed.");
+        await db.SopDrafts.Where(x => x.Id == draft.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Revision, 2).SetProperty(x => x.Body, "Revised fictional draft"));
+        var stale = await tutor.SubmitFeedback(new SopReviewFeedbackInput { Id = review.Id, ExpectedRevision = 1, Feedback = "Old feedback" });
+        Require(stale is ViewResult && !tutor.ModelState.IsValid, "Stale feedback was accepted.");
+        tutor.ModelState.Clear();
+        Require(await tutor.SubmitFeedback(new SopReviewFeedbackInput { Id = review.Id, ExpectedRevision = 2, Feedback = "Fictional feedback" }) is RedirectToActionResult, "Feedback submission failed.");
+        var completed = await db.SopReviewRequests.AsNoTracking().SingleAsync(x => x.Id == review.Id);
+        Require(completed.Status == SopReviewStatus.Completed && completed.ReviewedRevision == 2 && completed.Feedback == "Fictional feedback", "Feedback or revision was incorrect.");
+        Require(await student.Revoke(review.Id) is RedirectToActionResult && await tutor.Review(review.Id) is NotFoundResult, "Revoked access remained available.");
+        var sopContext = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "student-a"), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+        var sop = new SopController(db) { ControllerContext = new ControllerContext { HttpContext = sopContext }, TempData = new TempDataDictionary(sopContext, new MemoryTempDataProvider()) };
+        Require(await sop.Delete(draft.Id, 2, true) is RedirectToActionResult && !await db.SopReviewRequests.AsNoTracking().AnyAsync(), "Draft deletion did not remove its review history.");
+        Require(Attribute.IsDefined(typeof(SopReviewsController).GetMethod("SubmitFeedback")!, typeof(ValidateAntiForgeryTokenAttribute)), "Feedback antiforgery declaration missing.");
     }
 }
 
