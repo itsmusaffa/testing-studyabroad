@@ -16,7 +16,10 @@
     <button type="button" class="link-button" id="theme-toggle" hidden aria-pressed="false" aria-label="Use dark theme">Theme</button>
     @if (User.Identity?.IsAuthenticated == true)
     {
-        if (User.IsInRole(AppRoles.Student))
+        <details class="account-menu">
+        <summary>My workspace</summary>
+        <div class="account-links" role="navigation" aria-label="Workspace navigation">
+        @if (User.IsInRole(AppRoles.Student))
         {
             <a class="sign-in" asp-controller="Dashboard" asp-action="Index">Dashboard</a>
             <a class="sign-in" asp-controller="Student" asp-action="Profile">Profile</a>
@@ -25,26 +28,32 @@
             <a class="sign-in" asp-controller="Documents" asp-action="Index">Documents</a>
             <a class="sign-in" asp-controller="Applications" asp-action="Index">Applications</a>
             <a class="sign-in" asp-controller="Bookings" asp-action="MyRequests">Sessions</a>
+            <a class="sign-in" asp-controller="Practice" asp-action="Index">Practice</a>
+            <a class="sign-in" asp-controller="Sop" asp-action="Index">Fictional SOP</a>
         }
         <a class="sign-in" asp-controller="Notifications" asp-action="Index">Notifications</a>
         <a class="sign-in" asp-controller="RetainedMessages" asp-action="Index">Retained messages</a>
         <a class="sign-in" asp-controller="Alumni" asp-action="Index">Alumni</a>
         <a class="sign-in" asp-controller="Tutors" asp-action="Index">Tutors</a>
-        if (User.IsInRole(AppRoles.Alumni))
+        @if (User.IsInRole(AppRoles.Alumni))
         {
             <a class="sign-in" asp-controller="Alumni" asp-action="Profile">Alumni profile</a>
+            <a class="sign-in" asp-controller="Alumni" asp-action="Inbox">Alumni inbox</a>
+            <a class="sign-in" asp-controller="Experiences" asp-action="MyPosts">My experiences</a>
         }
-        if (User.IsInRole(AppRoles.Tutor))
+        @if (User.IsInRole(AppRoles.Tutor))
         {
             <a class="sign-in" asp-controller="Tutors" asp-action="Profile">Tutor profile</a>
             <a class="sign-in" asp-controller="Bookings" asp-action="Inbox">Tutor inbox</a>
             <a class="sign-in" asp-controller="SopReviews" asp-action="Inbox">SOP reviews</a>
         }
-        if (User.IsInRole(AppRoles.Admin))
+        @if (User.IsInRole(AppRoles.Admin))
         {
             <a class="sign-in" asp-controller="Admin" asp-action="Index">Admin</a>
         }
         <form asp-controller="Account" asp-action="Logout" method="post"><button class="link-button" type="submit">Sign out</button></form>
+        </div>
+        </details>
     }
     else
     {

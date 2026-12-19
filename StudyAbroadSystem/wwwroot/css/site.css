@@ -20,3 +20,13 @@ html[data-theme="dark"] .validation{color:#ffada8}
 .nav nav,.nav-actions{flex-wrap:wrap;row-gap:12px}
 
 .review-draft { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Native disclosure keeps role-specific navigation usable without JavaScript. */
+.nav-actions{min-width:0;max-width:100%}
+.account-menu{max-width:100%;min-width:0}
+.account-menu>summary{cursor:pointer;padding:.65rem .8rem;border:1px solid var(--line);font-weight:700;list-style-position:inside}
+.account-menu>summary:focus-visible{outline:3px solid #b2760a;outline-offset:3px}
+.account-links{display:flex;flex-wrap:wrap;align-items:center;gap:.65rem 1rem;padding:.8rem 0;max-width:100%}
+.account-links a{text-decoration:underline;text-underline-offset:.15em;overflow-wrap:anywhere}
+.account-links form{margin:0}
+@media(max-width:520px){.nav nav{justify-content:flex-start;gap:.75rem 1rem}.nav-actions{margin-left:0;width:100%;justify-content:flex-start}.account-menu{flex:1 1 100%}.account-links{align-items:flex-start;flex-direction:column}}
