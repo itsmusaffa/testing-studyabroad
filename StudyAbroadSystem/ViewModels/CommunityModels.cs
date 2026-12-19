@@ -11,6 +11,8 @@ public class AlumniDirectoryPage
 {
     public string? Query { get; init; }
     public IReadOnlyList<AlumniProfile> Profiles { get; init; } = Array.Empty<AlumniProfile>();
+    public string? AfterProfileId { get; init; }
+    public string? NextAfterProfileId { get; init; }
     public IReadOnlyList<ConnectRequest> MyRequests { get; init; } = Array.Empty<ConnectRequest>();
     public int? BeforeId { get; init; }
     public int? NextBeforeId { get; init; }

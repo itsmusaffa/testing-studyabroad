@@ -41,6 +41,7 @@ await Run("planning status and confirmed deletion reject stale or foreign record
 await Run("application description and confirmed deletion reject stale or foreign records", ApplicationMaintenance);
 await Run("alumni connection is owner-scoped and state-checked", AlumniConnectionState);
 await Run("connection history pages stay scoped and permit old disconnects", AlumniConnectionPagination);
+await Run("alumni profile pages retain eligibility and separate history cursor", AlumniDirectoryPagination);
 await Run("hidden alumni profiles do not appear in the directory", HiddenAlumniAreNotDiscoverable);
 await Run("admin role grant is restricted and audited", AdminGrantIsAudited);
 await Run("role removal blocks active work, hides profiles and rotates security stamps", AdminRoleRemoval);
@@ -454,6 +455,36 @@ static AlumniController Alumni(ApplicationDbContext db, string id, string role)
         ControllerContext = new ControllerContext { HttpContext = context },
         TempData = new TempDataDictionary(context, new MemoryTempDataProvider())
     };
+}
+static async Task AlumniDirectoryPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.Roles.Add(new IdentityRole { Id = "directory-alumni-role", Name = AppRoles.Alumni, NormalizedName = "ALUMNI" });
+        for (var i = 0; i < 105; i++)
+        {
+            var id = $"alumni-{i:D3}";
+            db.Users.Add(new ApplicationUser { Id = id, UserName = id + "@example.invalid", EmailConfirmed = true });
+            db.UserRoles.Add(new IdentityUserRole<string> { UserId = id, RoleId = "directory-alumni-role" });
+            db.AlumniProfiles.Add(new AlumniProfile { UserId = id, DisplayName = "Fictional matching alumni", IsDiscoverable = true });
+        }
+        db.AlumniProfiles.Add(new AlumniProfile { UserId = "student-b", DisplayName = "Hidden matching alumni", IsDiscoverable = false });
+        await db.SaveChangesAsync();
+        var controller = Alumni(db, "student-a", AppRoles.Student);
+        var first = (await controller.Index("matching", 999) as ViewResult)?.Model as AlumniDirectoryPage;
+        Require(first is not null && first.Profiles.Count == 100 && first.NextAfterProfileId is not null && first.BeforeId == 999 && first.Profiles.All(x => x.IsDiscoverable), "First alumni page was incorrect.");
+        var next = (await controller.Index("matching", 999, first!.NextAfterProfileId) as ViewResult)?.Model as AlumniDirectoryPage;
+        Require(next is not null && next.Profiles.Count == 5 && next.NextAfterProfileId is null && next.BeforeId == 999 && next.Query == "matching" && next.Profiles.All(x => !first.Profiles.Any(y => y.UserId == x.UserId)), "Later alumni page was inaccessible or duplicated.");
+        var hidden = (await controller.Index("Hidden") as ViewResult)?.Model as AlumniDirectoryPage;
+        Require(hidden is not null && hidden.Profiles.Count == 0, "Hidden alumni profile appeared in search.");
+        var target = next!.Profiles[0].UserId;
+        await db.UserRoles.Where(x => x.UserId == target && x.RoleId == "directory-alumni-role").ExecuteDeleteAsync();
+        var refreshed = (await controller.Index("matching", 999, first.NextAfterProfileId) as ViewResult)?.Model as AlumniDirectoryPage;
+        Require(refreshed is not null && refreshed.Profiles.Count == 4 && refreshed.Profiles.All(x => x.UserId != target), "Removed alumni role remained visible.");
+        Require(await controller.RequestConnection(target) is NotFoundResult, "Removed alumni role accepted a connection.");
+        Require(await controller.Index(null, null, " ") is BadRequestResult && await controller.Index(null, null, new string('x', 451)) is BadRequestResult, "Invalid profile cursor was accepted.");
+    }
 }
 static async Task AlumniConnectionPagination()
 {
