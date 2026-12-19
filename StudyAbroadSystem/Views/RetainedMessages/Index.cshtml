@@ -1,0 +1,22 @@
+@model RetainedMessagePage
+@{ ViewData["Title"] = "Your retained sent messages"; }
+<section class="page-heading"><div class="shell"><div class="eyebrow"><span></span> MESSAGE PRIVACY</div><h1>Your retained <em>sent messages.</em></h1><p>After a connection is disconnected, only your own sent messages are listed here. You cannot read the other participant's messages here. Use fictional data only.</p></div></section>
+<section class="shell section">
+    @if (TempData["Notice"] is string notice) { <p role="status">@notice</p> }
+    <nav aria-label="Retained message pages">
+        @if (Model.NextBeforeId.HasValue) { <a asp-action="Index" asp-route-beforeId="@Model.NextBeforeId">Older sent messages</a> }
+        @if (Model.BeforeId.HasValue) { <a asp-action="Index">Latest sent messages</a> }
+    </nav>
+    @if (Model.Messages.Count == 0) { <p class="empty">No retained sent messages on this page.</p> }
+    @foreach (var message in Model.Messages)
+    {
+        <article class="detail-row"><div><h2>Your sent message</h2><p class="preserve-lines">@message.Body</p>
+            <details><summary>Delete this message</summary><p>This removes it from the application. It cannot be undone here and does not remove copies, notifications or backups.</p>
+                <form asp-action="Delete" method="post"><input type="hidden" name="id" value="@message.Id" />@if (Model.BeforeId.HasValue) { <input type="hidden" name="beforeId" value="@Model.BeforeId" /> }
+                    <label for="retained-delete-@message.Id"><input id="retained-delete-@message.Id" type="checkbox" name="confirm" value="true" required /> I want to delete this sent message.</label><button class="button small" type="submit">Delete message</button>
+                </form>
+            </details>
+        </div></article>
+    }
+    <p class="muted">Showing at most 100 sent messages per page. Messages from accepted connections are managed in their conversations.</p>
+</section>

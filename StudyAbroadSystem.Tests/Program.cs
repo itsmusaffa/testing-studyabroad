@@ -58,6 +58,8 @@ await Run("notification inbox, read and deletion are owner scoped", Notification
 await Run("notification history is owner scoped and cursor paginated", NotificationPagination);
 await Run("messages require accepted connection membership and stop after disconnect", ConversationPrivacy);
 await Run("message history pages stay scoped and stable when new messages arrive", ConversationPagination);
+await Run("only senders can confirm deletion and export accepted conversations", ConversationDeletion);
+await Run("former participants can manage only their retained sent messages", RetainedMessagesArePrivate);
 await Run("dashboard counts only the current student's records", DashboardIsOwnerScoped);
 await Run("scholarship discovery filters sample records", ScholarshipDiscoveryFilters);
 await Run("planning category filters preserve owner isolation", PlanningCategoryFilter);
@@ -1039,10 +1041,78 @@ static async Task ConversationPagination()
         var older = (await controller.Thread(link.Id, cursor) as ViewResult)?.Model as ConversationPage;
         Require(older is not null && older.IsOlderPage && older.Messages.Count == 5 && !older.OlderBeforeId.HasValue, "Older page is incomplete.");
         Require(older!.Messages.All(x => !latestIds.Contains(x.Id) && x.Id < cursor), "Message pages overlap or cursor was ignored.");
+        var export = await controller.Download(link.Id) as FileContentResult;
+        var exportText = export is null ? "" : System.Text.Encoding.UTF8.GetString(export.FileContents);
+        Require(exportText.Contains("Fictional 204\n") && exportText.Contains("New fictional message\n") && !exportText.Contains("Fictional 0\n"), "Export was not limited to the latest messages.");
         Require(await Messages(db, "outsider", AppRoles.Student).Thread(link.Id, cursor) is NotFoundResult, "Outsider could read older messages.");
         Require(await controller.Thread(link.Id, 0) is BadRequestResult, "Invalid cursor was accepted.");
         await db.ConnectRequests.Where(x => x.Id == link.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, ConnectStatus.Cancelled));
         Require(await controller.Thread(link.Id, cursor) is NotFoundResult, "Disconnected history remained readable.");
+    }
+}
+static async Task ConversationDeletion()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.Users.Add(new ApplicationUser { Id = "student-c", UserName = "c@example.invalid" });
+        db.AlumniProfiles.Add(new AlumniProfile { UserId = "student-b", DisplayName = "Fictional alumni", IsDiscoverable = true });
+        await db.SaveChangesAsync();
+        var link = new ConnectRequest { StudentUserId = "student-a", AlumniUserId = "student-b", Status = ConnectStatus.Accepted };
+        db.ConnectRequests.Add(link); await db.SaveChangesAsync();
+        var first = new ConnectionMessage { ConnectRequestId = link.Id, SenderUserId = "student-a", Body = "Fictional message" };
+        var second = new ConnectionMessage { ConnectRequestId = link.Id, SenderUserId = "student-a", Body = "Another fictional message" };
+        db.ConnectionMessages.AddRange(first, second); await db.SaveChangesAsync();
+        var student = Messages(db, "student-a", AppRoles.Student);
+        var exported = await student.Download(link.Id) as FileContentResult;
+        Require(exported is not null && exported.FileDownloadName == "fictional-connection-messages.txt" && System.Text.Encoding.UTF8.GetString(exported.FileContents).Contains("Fictional message"), "Sender could not export the conversation.");
+        Require(await Messages(db, "student-b", AppRoles.Alumni).Download(link.Id) is FileContentResult, "Other participant could not export the conversation.");
+        Require(await Messages(db, "student-c", AppRoles.Student).Download(link.Id) is NotFoundResult, "Outsider exported the conversation.");
+        Require(await student.Delete(link.Id, first.Id, false) is BadRequestResult, "Deletion without confirmation was accepted.");
+        Require(await Messages(db, "student-b", AppRoles.Alumni).Delete(link.Id, first.Id, true) is NotFoundResult, "Recipient deleted another sender's message.");
+        Require(await Messages(db, "student-c", AppRoles.Student).Delete(link.Id, first.Id, true) is NotFoundResult, "Outsider deleted a message.");
+        Require(await student.Delete(link.Id + 1, first.Id, true) is NotFoundResult, "Wrong connection deleted a message.");
+        Require(await student.Delete(link.Id, first.Id, true, 100) is RedirectToActionResult, "Sender could not delete message.");
+        Require(!await db.ConnectionMessages.AsNoTracking().AnyAsync(x => x.Id == first.Id), "Message remained after deletion.");
+        await db.ConnectRequests.Where(x => x.Id == link.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, ConnectStatus.Cancelled));
+        Require(await student.Delete(link.Id, second.Id, true) is NotFoundResult, "Disconnected message was deleted.");
+        Require(await student.Download(link.Id) is NotFoundResult, "Disconnected conversation was exported.");
+        Require(await db.ConnectionMessages.AsNoTracking().AnyAsync(x => x.Id == second.Id), "Disconnected message did not remain retained.");
+    }
+}
+static async Task RetainedMessagesArePrivate()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.Users.Add(new ApplicationUser { Id = "student-c", UserName = "c@example.invalid" });
+        db.AlumniProfiles.Add(new AlumniProfile { UserId = "student-b", DisplayName = "Fictional alumni", IsDiscoverable = false });
+        await db.SaveChangesAsync();
+        var closed = new ConnectRequest { StudentUserId = "student-a", AlumniUserId = "student-b", Status = ConnectStatus.Cancelled };
+        var active = new ConnectRequest { StudentUserId = "student-a", AlumniUserId = "student-b", Status = ConnectStatus.Accepted };
+        db.ConnectRequests.AddRange(closed, active); await db.SaveChangesAsync();
+        for (var i = 0; i < 102; i++) db.ConnectionMessages.Add(new ConnectionMessage { ConnectRequestId = closed.Id, SenderUserId = "student-a", Body = $"Fictional retained {i}" });
+        var other = new ConnectionMessage { ConnectRequestId = closed.Id, SenderUserId = "student-b", Body = "Other participant's fictional text" };
+        var activeMessage = new ConnectionMessage { ConnectRequestId = active.Id, SenderUserId = "student-a", Body = "Active fictional message" };
+        db.ConnectionMessages.AddRange(other, activeMessage); await db.SaveChangesAsync();
+        static RetainedMessagesController AsUser(ApplicationDbContext database, string userId)
+        {
+            var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId)], "test")) };
+            return new RetainedMessagesController(database) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+        }
+        var owner = AsUser(db, "student-a");
+        var firstPage = (await owner.Index() as ViewResult)?.Model as RetainedMessagePage;
+        Require(firstPage is not null && firstPage.Messages.Count == 100 && firstPage.NextBeforeId.HasValue && firstPage.Messages.All(x => x.SenderUserId == "student-a" && x.ConnectRequestId == closed.Id), "Retained messages leaked or pagination failed.");
+        var older = (await owner.Index(firstPage!.NextBeforeId) as ViewResult)?.Model as RetainedMessagePage;
+        Require(older is not null && older.Messages.Count == 2 && !older.NextBeforeId.HasValue, "Older retained messages were not available.");
+        Require(await owner.Index(0) is BadRequestResult, "Invalid retained cursor was accepted.");
+        Require(await owner.Delete(other.Id, true) is NotFoundResult, "One participant deleted another sender's retained message.");
+        Require(await AsUser(db, "student-c").Delete(firstPage.Messages[0].Id, true) is NotFoundResult, "Outsider deleted retained message.");
+        Require(await owner.Delete(activeMessage.Id, true) is NotFoundResult, "Active conversation message was deleted through retained view.");
+        Require(await owner.Delete(firstPage.Messages[0].Id, false) is BadRequestResult, "Retained deletion lacked confirmation.");
+        Require(await owner.Delete(firstPage.Messages[0].Id, true) is RedirectToActionResult, "Owner could not delete their retained message.");
+        Require(!await db.ConnectionMessages.AsNoTracking().AnyAsync(x => x.Id == firstPage.Messages[0].Id), "Retained message remained after deletion.");
+        Require(Attribute.IsDefined(typeof(RetainedMessagesController), typeof(AuthorizeAttribute)) && Attribute.IsDefined(typeof(RetainedMessagesController).GetMethod("Delete")!, typeof(ValidateAntiForgeryTokenAttribute)), "Retained message authorization declarations are missing.");
     }
 }
 static Task SecurityAttributesDeclared()
@@ -1082,6 +1152,7 @@ static Task SecurityAttributesDeclared()
     var messages = typeof(MessagesController);
     Require(messages.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student + "," + AppRoles.Alumni), "Messages have no participant-role requirement.");
     Require(Attribute.IsDefined(messages.GetMethod("Send")!, typeof(ValidateAntiForgeryTokenAttribute)), "Message send has no antiforgery attribute.");
+    Require(Attribute.IsDefined(messages.GetMethod("Delete")!, typeof(ValidateAntiForgeryTokenAttribute)), "Message delete has no antiforgery attribute.");
     Require(Attribute.IsDefined(alumni.GetMethod("Disconnect")!, typeof(ValidateAntiForgeryTokenAttribute)), "Disconnect has no antiforgery attribute.");
     var admin = typeof(AdminController);
     Require(admin.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Admin), "Admin controller is not Admin-only.");
