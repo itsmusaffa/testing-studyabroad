@@ -149,24 +149,20 @@ public class AdminController(ApplicationDbContext db, UserManager<ApplicationUse
         if (actor is null) return Forbid();
         if (!ModelState.IsValid || string.IsNullOrWhiteSpace(userId) || userId.Length > 450) return BadRequest();
         if (verified && actor == userId) return Forbid();
-        var profile = await db.AlumniProfiles.SingleOrDefaultAsync(x => x.UserId == userId);
-        if (profile is null) return NotFound();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var candidates = db.AlumniProfiles.Where(x => x.UserId == userId && x.IsVerifiedByAdmin != verified);
+        // Approval eligibility is checked in the UPDATE, not only in an earlier read.
+        // Removing a badge remains possible even if the account or role became ineligible.
         if (verified)
+            candidates = candidates.Where(x => x.User.EmailConfirmed && db.UserRoles.Any(ur => ur.UserId == x.UserId &&
+                db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Alumni)));
+        var changed = await candidates.ExecuteUpdateAsync(s => s.SetProperty(x => x.IsVerifiedByAdmin, verified));
+        if (changed != 1)
         {
-            var target = await users.FindByIdAsync(userId);
-            if (target is null || !target.EmailConfirmed || !await users.IsInRoleAsync(target, AppRoles.Alumni))
-            {
-                TempData["Notice"] = "Verification requires a confirmed account with the Alumni role.";
-                return RedirectToAction(nameof(Index));
-            }
-        }
-        if (profile.IsVerifiedByAdmin == verified)
-        {
-            TempData["Notice"] = "The verification status was already set.";
+            if (!await db.AlumniProfiles.AsNoTracking().AnyAsync(x => x.UserId == userId)) return NotFound();
+            TempData["Notice"] = "The profile was already in that state, or the account is no longer eligible. Refresh before trying again.";
             return RedirectToAction(nameof(Index));
         }
-        await using var transaction = await db.Database.BeginTransactionAsync();
-        profile.IsVerifiedByAdmin = verified;
         db.AdminAuditEntries.Add(new AdminAuditEntry { ActorUserId = actor, TargetUserId = userId, Action = verified ? "AlumniVerified" : "AlumniVerificationRemoved" });
         db.UserNotifications.Add(new UserNotification { RecipientUserId = userId, Target = NotificationTarget.AlumniProfile, Message = verified ? "An administrator marked your alumni profile as verified." : "An administrator removed your alumni verification." });
         await db.SaveChangesAsync();

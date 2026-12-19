@@ -1154,6 +1154,11 @@ static async Task AlumniVerificationIsAudited()
     Require((await db.AlumniProfiles.AsNoTracking().SingleAsync()).IsVerifiedByAdmin, "Verification was not stored.");
     Require(await db.AdminAuditEntries.CountAsync(x => x.TargetUserId == target.Id && x.Action == "AlumniVerified") == 1, "Verification audit was not recorded.");
     Require(await db.UserNotifications.CountAsync(x => x.RecipientUserId == target.Id && x.Target == NotificationTarget.AlumniProfile) == 1, "Verification notice was not recorded.");
+    Require(await controller.SetAlumniVerification(target.Id, true) is RedirectToActionResult && await db.AdminAuditEntries.CountAsync() == 1 && await db.UserNotifications.CountAsync() == 1, "Repeated verification created duplicate audit or notification.");
+    Require((await users.RemoveFromRoleAsync(target, AppRoles.Alumni)).Succeeded, "Synthetic role removal failed.");
+    Require(await controller.SetAlumniVerification(target.Id, false) is RedirectToActionResult && !(await db.AlumniProfiles.AsNoTracking().SingleAsync()).IsVerifiedByAdmin, "Badge could not be removed from ineligible alumni.");
+    Require(await controller.SetAlumniVerification(target.Id, true) is RedirectToActionResult && !(await db.AlumniProfiles.AsNoTracking().SingleAsync()).IsVerifiedByAdmin, "Removed role was verified.");
+    Require(await db.AdminAuditEntries.CountAsync() == 2 && await db.UserNotifications.CountAsync() == 2, "Rejected or repeated verification created audit/notification.");
     context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, target.Id), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test"));
     Require(await controller.SetAlumniVerification(target.Id, true) is ForbidResult, "Self-verification was allowed.");
 }
