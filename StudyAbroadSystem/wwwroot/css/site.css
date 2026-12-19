@@ -18,3 +18,5 @@ html[data-theme="dark"] .validation{color:#ffada8}
 /* Role-adaptive navigation can contain several links; allow it to wrap at any viewport. */
 .nav{flex-wrap:wrap;gap:14px 32px;padding-top:12px;padding-bottom:12px}
 .nav nav,.nav-actions{flex-wrap:wrap;row-gap:12px}
+
+.review-draft { white-space: pre-wrap; overflow-wrap: anywhere; }

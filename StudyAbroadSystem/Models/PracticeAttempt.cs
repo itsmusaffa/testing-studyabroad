@@ -10,5 +10,6 @@ public class PracticeAttempt
     public ApplicationUser User { get; set; } = null!;
     [Required, MaxLength(100)] public string Label { get; set; } = "";
     public int Percentage { get; set; }
+    public int Revision { get; set; } = 1;
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
 }

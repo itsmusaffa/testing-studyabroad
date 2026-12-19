@@ -14,6 +14,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<PlanningEntry> PlanningEntries => Set<PlanningEntry>();
     public DbSet<PracticeAttempt> PracticeAttempts => Set<PracticeAttempt>();
     public DbSet<SopDraft> SopDrafts => Set<SopDraft>();
+    public DbSet<SopReviewRequest> SopReviewRequests => Set<SopReviewRequest>();
     public DbSet<ApplicationRecord> ApplicationRecords => Set<ApplicationRecord>();
     public DbSet<DocumentRecord> DocumentRecords => Set<DocumentRecord>();
     public DbSet<AlumniProfile> AlumniProfiles => Set<AlumniProfile>();
@@ -39,6 +40,18 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             entity.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.University).WithMany().HasForeignKey(x => x.UniversityId).OnDelete(DeleteBehavior.Restrict);
         });
+        builder.Entity<SopReviewRequest>(entity =>
+        {
+            entity.HasOne(x => x.Draft).WithMany().HasForeignKey(x => x.SopDraftId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(x => x.Tutor).WithMany().HasForeignKey(x => x.TutorUserId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(x => new { x.SopDraftId, x.TutorUserId }).IsUnique().HasFilter("[Status] IN (1, 2)");
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_SopReview_Status", "[Status] BETWEEN 1 AND 5");
+                t.HasCheckConstraint("CK_SopReview_Feedback", "[Feedback] IS NULL OR length(trim([Feedback])) BETWEEN 1 AND 3000");
+                t.HasCheckConstraint("CK_SopReview_ReviewedRevision", "[ReviewedRevision] IS NULL OR [ReviewedRevision] >= 1");
+            });
+        });
         builder.Entity<SopDraft>(entity =>
         {
             entity.HasIndex(x => x.UserId);
@@ -58,6 +71,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             {
                 t.HasCheckConstraint("CK_PracticeAttempt_Label", "length(trim([Label])) BETWEEN 1 AND 100");
                 t.HasCheckConstraint("CK_PracticeAttempt_Percentage", "[Percentage] BETWEEN 0 AND 100");
+                t.HasCheckConstraint("CK_PracticeAttempt_Revision", "[Revision] >= 1");
             });
         });
         builder.Entity<PlanningEntry>(entity =>
