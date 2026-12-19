@@ -87,7 +87,7 @@ public class SopController(ApplicationDbContext db) : Controller
             TempData["Notice"] = "The draft changed elsewhere and was not deleted. Review it before trying again.";
             return RedirectToAction(nameof(Index));
         }
-        TempData["Notice"] = "The fictional draft was deleted from this application. Existing downloads and backups are not removed.";
+        TempData["Notice"] = "The fictional draft and its in-app review history were deleted. Existing downloads, copies and backups are not removed.";
         return RedirectToAction(nameof(Index));
     }
 
