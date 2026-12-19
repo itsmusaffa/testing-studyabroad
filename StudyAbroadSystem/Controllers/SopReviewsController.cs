@@ -75,13 +75,18 @@ public class SopReviewsController(ApplicationDbContext db) : Controller
         return RedirectToAction("Index", "Sop");
     }
 
-    [HttpGet, Authorize(Roles = AppRoles.Tutor)] public async Task<IActionResult> Inbox()
+    [HttpGet, Authorize(Roles = AppRoles.Tutor)] public async Task<IActionResult> Inbox(int? beforeId = null)
     {
         var userId = CurrentUserId; if (userId is null) return Forbid();
-        return View(await db.SopReviewRequests.AsNoTracking().Where(x => x.TutorUserId == userId &&
-            (x.Status == SopReviewStatus.Pending || x.Status == SopReviewStatus.Accepted || x.Status == SopReviewStatus.Completed))
-            .OrderByDescending(x => x.Id).Take(100)
-            .Select(x => new SopReviewInboxItem { Id = x.Id, DraftTitle = x.Draft.Title, Status = x.Status }).ToListAsync());
+        if (!ModelState.IsValid || (beforeId.HasValue && beforeId.Value < 1)) return BadRequest();
+        var query = db.SopReviewRequests.AsNoTracking().Where(x => x.TutorUserId == userId &&
+            (x.Status == SopReviewStatus.Pending || x.Status == SopReviewStatus.Accepted || x.Status == SopReviewStatus.Completed));
+        if (beforeId.HasValue) query = query.Where(x => x.Id < beforeId.Value);
+        var requests = await query.OrderByDescending(x => x.Id).Take(101)
+            .Select(x => new SopReviewInboxItem { Id = x.Id, DraftTitle = x.Draft.Title, Status = x.Status }).ToListAsync();
+        var hasMore = requests.Count > 100;
+        if (hasMore) requests.RemoveAt(100);
+        return View(new SopReviewInboxPage { Requests = requests, BeforeId = beforeId, NextBeforeId = hasMore ? requests[^1].Id : null });
     }
     [HttpPost, Authorize(Roles = AppRoles.Tutor), ValidateAntiForgeryToken] public async Task<IActionResult> Respond(int id, SopReviewStatus decision)
     {

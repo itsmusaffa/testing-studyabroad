@@ -82,6 +82,7 @@ await Run("practice edit and delete enforce ownership and revisions", PracticeEd
 await Run("admin audit history is paginated and restricted", AdminAuditPagination);
 await Run("fictional SOP review requires consent and current draft revision", SopReviewConsentAndRevision);
 await Run("SOP review history exposes old revocable requests only to draft owner", SopReviewHistoryPagination);
+await Run("tutor SOP review inbox paginates without exposing other or revoked requests", SopTutorInboxPagination);
 Console.WriteLine($"{total - failures.Count}/{total} checks passed.");
 if (failures.Count > 0) { foreach (var failure in failures) Console.Error.WriteLine(failure); return 1; }
 return 0;
@@ -1604,6 +1605,40 @@ static async Task AdminAuditPagination()
     }
 }
 
+static async Task SopTutorInboxPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.Users.Add(new ApplicationUser { Id = "student-c", UserName = "c@example.invalid" });
+        db.TutorProfiles.AddRange(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor B" }, new TutorProfile { UserId = "student-c", DisplayName = "Fictional tutor C" });
+        var draft = new SopDraft { UserId = "student-a", Title = "Fictional draft", Body = "Private fictional body" };
+        db.SopDrafts.Add(draft); await db.SaveChangesAsync();
+        var pending = new SopReviewRequest { SopDraftId = draft.Id, TutorUserId = "student-b", Status = SopReviewStatus.Pending };
+        db.SopReviewRequests.Add(pending); await db.SaveChangesAsync();
+        for (var i = 0; i < 105; i++) db.SopReviewRequests.Add(new SopReviewRequest { SopDraftId = draft.Id, TutorUserId = "student-b", Status = SopReviewStatus.Completed });
+        db.SopReviewRequests.Add(new SopReviewRequest { SopDraftId = draft.Id, TutorUserId = "student-b", Status = SopReviewStatus.Revoked });
+        db.SopReviewRequests.Add(new SopReviewRequest { SopDraftId = draft.Id, TutorUserId = "student-c", Status = SopReviewStatus.Completed });
+        await db.SaveChangesAsync();
+        static SopReviewsController AsTutor(ApplicationDbContext database, string id)
+        {
+            var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, AppRoles.Tutor)], "test")) };
+            return new SopReviewsController(database) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+        }
+        var owner = AsTutor(db, "student-b");
+        var first = (await owner.Inbox() as ViewResult)?.Model as SopReviewInboxPage;
+        Require(first is not null && first.Requests.Count == 100 && first.NextBeforeId.HasValue && first.Requests.All(x => x.Status == SopReviewStatus.Completed), "Tutor inbox leaked or omitted requests.");
+        var cursor = first!.NextBeforeId!.Value;
+        db.SopReviewRequests.Add(new SopReviewRequest { SopDraftId = draft.Id, TutorUserId = "student-b", Status = SopReviewStatus.Completed }); await db.SaveChangesAsync();
+        var older = (await owner.Inbox(cursor) as ViewResult)?.Model as SopReviewInboxPage;
+        Require(older is not null && older.Requests.Count == 6 && !older.NextBeforeId.HasValue && older.Requests.Any(x => x.Id == pending.Id) && older.Requests.All(x => x.Id < cursor && x.Status != SopReviewStatus.Revoked), "Older tutor inbox page was incorrect.");
+        var other = (await AsTutor(db, "student-c").Inbox() as ViewResult)?.Model as SopReviewInboxPage;
+        Require(other is not null && other.Requests.Count == 1 && other.Requests.All(x => x.Id != pending.Id), "Another tutor's inbox was exposed.");
+        Require(await owner.Inbox(0) is BadRequestResult, "Invalid tutor inbox cursor was accepted.");
+        Require(await owner.Respond(pending.Id, SopReviewStatus.Declined) is RedirectToActionResult && (await db.SopReviewRequests.AsNoTracking().SingleAsync(x => x.Id == pending.Id)).Status == SopReviewStatus.Declined, "Tutor could not respond to older request.");
+        Require(typeof(SopReviewInboxItem).GetProperty("Body") is null, "Inbox item exposed the draft body.");
+    }
+}
 static async Task SopReviewHistoryPagination()
 {
     var (connection, db) = await Setup();

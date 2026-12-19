@@ -10,6 +10,12 @@ public class SopReviewSharePage
     public int? BeforeId { get; init; }
     public int? NextBeforeId { get; init; }
 }
+public class SopReviewInboxPage
+{
+    public IReadOnlyList<SopReviewInboxItem> Requests { get; init; } = Array.Empty<SopReviewInboxItem>();
+    public int? BeforeId { get; init; }
+    public int? NextBeforeId { get; init; }
+}
 public class SopReviewInboxItem
 {
     public int Id { get; init; }
