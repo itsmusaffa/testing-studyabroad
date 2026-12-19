@@ -77,6 +77,7 @@ await Run("programme discovery combines search, destination and level filters", 
 await Run("planning edit enforces ownership and validates input", PlanningEditOwnership);
 await Run("percentage comparison validates user-supplied values", PercentageComparisonValidation);
 await Run("practice records are owner scoped and validated", PracticeRecordsAreOwnerScoped);
+await Run("practice history pages keep older records owner scoped", PracticeHistoryPagination);
 await Run("fictional quiz checks complete valid answers without saving results", FictionalQuizIsGraded);
 await Run("starter checklist is limited to the authenticated owner and allowed categories", PlanningStarterChecklist);
 await Run("booking request actions preserve their route and request view", BookingRequestActionNames);
@@ -1600,6 +1601,32 @@ static Task PercentageComparisonValidation()
     return Task.CompletedTask;
 }
 
+static async Task PracticeHistoryPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        for (var i = 0; i < 205; i++) db.PracticeAttempts.Add(new PracticeAttempt { UserId = "student-a", Label = $"Fictional practice {i}", Percentage = 50 });
+        db.PracticeAttempts.Add(new PracticeAttempt { UserId = "student-b", Label = "Other user's fictional practice", Percentage = 60 });
+        await db.SaveChangesAsync();
+        static PracticeController AsStudent(ApplicationDbContext database, string id)
+        {
+            var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+            return new PracticeController(database) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+        }
+        var owner = AsStudent(db, "student-a");
+        var first = (await owner.Index() as ViewResult)?.Model as PracticePage;
+        Require(first is not null && first.Attempts.Count == 200 && first.NextBeforeId.HasValue && first.Attempts.All(x => x.UserId == "student-a"), "Latest practice page was incorrect or leaked another user's data.");
+        var cursor = first!.NextBeforeId!.Value;
+        db.PracticeAttempts.Add(new PracticeAttempt { UserId = "student-a", Label = "New fictional practice", Percentage = 60 }); await db.SaveChangesAsync();
+        var older = (await owner.Index(cursor) as ViewResult)?.Model as PracticePage;
+        Require(older is not null && older.Attempts.Count == 5 && !older.NextBeforeId.HasValue && older.Attempts.All(x => x.UserId == "student-a" && x.Id < cursor), "Older practice page shifted or leaked records.");
+        var attempt = older!.Attempts[0];
+        Require(await AsStudent(db, "student-b").Delete(attempt.Id, attempt.Revision, true) is NotFoundResult, "Another student deleted an older record.");
+        Require(await owner.Delete(attempt.Id, attempt.Revision, true) is RedirectToActionResult && !await db.PracticeAttempts.AsNoTracking().AnyAsync(x => x.Id == attempt.Id), "Owner could not delete an older record.");
+        Require(await owner.Index(0) is BadRequestResult, "Invalid practice cursor was accepted.");
+    }
+}
 static async Task PracticeRecordsAreOwnerScoped()
 {
     var (connection, db) = await Setup();
