@@ -46,6 +46,7 @@ await Run("admin verification requires a different confirmed alumni account", Al
 await Run("document metadata is owner scoped and stale edits are rejected", DocumentMetadataOwnership);
 await Run("notification inbox and read action are owner scoped", NotificationsArePrivate);
 await Run("messages require accepted connection membership and stop after disconnect", ConversationPrivacy);
+await Run("message history pages stay scoped and stable when new messages arrive", ConversationPagination);
 await Run("dashboard counts only the current student's records", DashboardIsOwnerScoped);
 await Run("scholarship discovery filters sample records", ScholarshipDiscoveryFilters);
 await Run("planning category filters preserve owner isolation", PlanningCategoryFilter);
@@ -625,6 +626,35 @@ static async Task ConversationPrivacy()
         Require(await Alumni(db, "student-b", AppRoles.Alumni).Disconnect(link.Id) is RedirectToActionResult, "Participant could not disconnect.");
         Require(await Messages(db, "student-a", AppRoles.Student).Thread(link.Id) is NotFoundResult, "Disconnected messages remained accessible.");
         Require(await db.ConnectionMessages.CountAsync() == 1, "Disconnect unexpectedly deleted retained messages.");
+    }
+}
+static async Task ConversationPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.Users.Add(new ApplicationUser { Id = "outsider", UserName = "outsider@example.invalid" });
+        db.AlumniProfiles.Add(new AlumniProfile { UserId = "student-b", DisplayName = "Fictional alumni", IsDiscoverable = true });
+        await db.SaveChangesAsync();
+        var link = new ConnectRequest { StudentUserId = "student-a", AlumniUserId = "student-b", Status = ConnectStatus.Accepted };
+        db.ConnectRequests.Add(link); await db.SaveChangesAsync();
+        for (var i = 0; i < 205; i++)
+            db.ConnectionMessages.Add(new ConnectionMessage { ConnectRequestId = link.Id, SenderUserId = "student-a", Body = $"Fictional {i}" });
+        await db.SaveChangesAsync();
+        var controller = Messages(db, "student-a", AppRoles.Student);
+        var latest = (await controller.Thread(link.Id) as ViewResult)?.Model as ConversationPage;
+        Require(latest is not null && latest.Messages.Count == 200 && latest.OlderBeforeId.HasValue && !latest.IsOlderPage, "Latest page or cursor is incorrect.");
+        var cursor = latest!.OlderBeforeId!.Value;
+        var latestIds = latest.Messages.Select(x => x.Id).ToHashSet();
+        db.ConnectionMessages.Add(new ConnectionMessage { ConnectRequestId = link.Id, SenderUserId = "student-a", Body = "New fictional message" });
+        await db.SaveChangesAsync();
+        var older = (await controller.Thread(link.Id, cursor) as ViewResult)?.Model as ConversationPage;
+        Require(older is not null && older.IsOlderPage && older.Messages.Count == 5 && !older.OlderBeforeId.HasValue, "Older page is incomplete.");
+        Require(older!.Messages.All(x => !latestIds.Contains(x.Id) && x.Id < cursor), "Message pages overlap or cursor was ignored.");
+        Require(await Messages(db, "outsider", AppRoles.Student).Thread(link.Id, cursor) is NotFoundResult, "Outsider could read older messages.");
+        Require(await controller.Thread(link.Id, 0) is BadRequestResult, "Invalid cursor was accepted.");
+        await db.ConnectRequests.Where(x => x.Id == link.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, ConnectStatus.Cancelled));
+        Require(await controller.Thread(link.Id, cursor) is NotFoundResult, "Disconnected history remained readable.");
     }
 }
 static Task SecurityAttributesDeclared()
