@@ -51,6 +51,7 @@ await Run("scholarship discovery filters sample records", ScholarshipDiscoveryFi
 await Run("planning category filters preserve owner isolation", PlanningCategoryFilter);
 await Run("programme discovery combines search, destination and level filters", ProgrammeDiscoveryFilters);
 await Run("planning edit enforces ownership and validates input", PlanningEditOwnership);
+await Run("percentage comparison validates user-supplied values", PercentageComparisonValidation);
 Console.WriteLine($"{total - failures.Count}/{total} checks passed.");
 if (failures.Count > 0) { foreach (var failure in failures) Console.Error.WriteLine(failure); return 1; }
 return 0;
@@ -779,6 +780,21 @@ static async Task PlanningEditOwnership()
         Require(updated.UserId == "student-a" && updated.Title == "Updated" && updated.Notes == "Note" && updated.Category == PlanningCategory.SopReview, "Owner update is incorrect.");
         Require(Attribute.IsDefined(typeof(PlanningController).GetMethod("Edit", [typeof(PlanningEditInput)])!, typeof(ValidateAntiForgeryTokenAttribute)), "Edit POST has no antiforgery declaration.");
     }
+}
+
+static Task PercentageComparisonValidation()
+{
+    var controller = new EligibilityController();
+    var equal = controller.Compare(new PercentageComparisonInput { Percentage = 75m, Threshold = 75m }) as ViewResult;
+    Require(equal?.Model is PercentageComparisonPage { AtOrAboveThreshold: true }, "Equal values should compare at the threshold.");
+    var lower = controller.Compare(new PercentageComparisonInput { Percentage = 49.5m, Threshold = 50m }) as ViewResult;
+    Require(lower?.Model is PercentageComparisonPage { AtOrAboveThreshold: false }, "Lower percentage comparison failed.");
+    var invalid = controller.Compare(new PercentageComparisonInput { Percentage = -1m, Threshold = 101m }) as ViewResult;
+    Require(invalid?.Model is PercentageComparisonPage { AtOrAboveThreshold: null } && !controller.ModelState.IsValid, "Out-of-range values were accepted.");
+    var type = typeof(EligibilityController);
+    Require(type.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Student role declaration missing.");
+    Require(Attribute.IsDefined(type.GetMethod("Compare")!, typeof(ValidateAntiForgeryTokenAttribute)), "Antiforgery declaration missing.");
+    return Task.CompletedTask;
 }
 
 sealed class MemoryTempDataProvider : ITempDataProvider
