@@ -64,6 +64,55 @@ public class AdminController(ApplicationDbContext db, UserManager<ApplicationUse
         TempData["Notice"] = "The role was granted. The user may need to sign in again.";
         return RedirectToAction(nameof(Index));
     }
+    [HttpPost, ValidateAntiForgeryToken] public async Task<IActionResult> RemoveRole(string? userId, string? role, bool confirm)
+    {
+        var actor = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (actor is null) return Forbid();
+        if (!ModelState.IsValid || string.IsNullOrWhiteSpace(userId) || userId.Length > 450 || !confirm || (role != AppRoles.Tutor && role != AppRoles.Alumni)) return BadRequest();
+        if (userId == actor) return Forbid();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var target = await users.FindByIdAsync(userId);
+        if (target is null) return NotFound();
+        if (!await users.IsInRoleAsync(target, role))
+        {
+            TempData["Notice"] = "The account does not have that role.";
+            return RedirectToAction(nameof(Index));
+        }
+        // Existing commitments must be resolved by participants first; do not silently
+        // cancel bookings, disconnect people, delete drafts or mutate payment records.
+        var hasOpenWork = role == AppRoles.Tutor
+            ? await db.BookingRequests.AnyAsync(x => x.TutorUserId == userId && (x.Status == BookingStatus.Pending || x.Status == BookingStatus.Accepted)) ||
+              await db.SopReviewRequests.AnyAsync(x => x.TutorUserId == userId && (x.Status == SopReviewStatus.Pending || x.Status == SopReviewStatus.Accepted || x.Status == SopReviewStatus.Completed))
+            : await db.ConnectRequests.AnyAsync(x => x.AlumniUserId == userId && (x.Status == ConnectStatus.Pending || x.Status == ConnectStatus.Accepted));
+        if (hasOpenWork)
+        {
+            TempData["Notice"] = "Role removal is blocked while active bookings, reviews or connections remain. Participants must resolve them first.";
+            return RedirectToAction(nameof(Index));
+        }
+        var result = await users.RemoveFromRoleAsync(target, role);
+        if (!result.Succeeded) { TempData["Notice"] = "The role could not be removed."; return RedirectToAction(nameof(Index)); }
+        var stamp = await users.UpdateSecurityStampAsync(target);
+        if (!stamp.Succeeded) { TempData["Notice"] = "The role could not be removed safely."; return RedirectToAction(nameof(Index)); }
+        if (role == AppRoles.Tutor)
+        {
+            await db.TutorProfiles.Where(x => x.UserId == userId).ExecuteUpdateAsync(s => s.SetProperty(x => x.IsDiscoverable, false));
+            var latest = await db.TutorRateDecisions.AsNoTracking().Where(x => x.TutorUserId == userId).OrderByDescending(x => x.Id).FirstOrDefaultAsync();
+            if (latest?.HourlyRateBdt is not null)
+            {
+                db.TutorRateDecisions.Add(new TutorRateDecision { TutorUserId = userId, ActorUserId = actor, HourlyRateBdt = null });
+                db.AdminAuditEntries.Add(new AdminAuditEntry { ActorUserId = actor, TargetUserId = userId, Action = "TutorRateRevoked" });
+            }
+        }
+        else
+        {
+            await db.AlumniProfiles.Where(x => x.UserId == userId).ExecuteUpdateAsync(s => s.SetProperty(x => x.IsDiscoverable, false).SetProperty(x => x.IsVerifiedByAdmin, false));
+        }
+        db.AdminAuditEntries.Add(new AdminAuditEntry { ActorUserId = actor, TargetUserId = userId, Action = "Remove:" + role });
+        await db.SaveChangesAsync();
+        await transaction.CommitAsync();
+        TempData["Notice"] = "The role was removed, the profile hidden and existing sign-ins invalidated. Historical records remain.";
+        return RedirectToAction(nameof(Index));
+    }
     [HttpPost, ValidateAntiForgeryToken] public async Task<IActionResult> SetTutorRate(string? userId, long? expectedDecisionId, bool? approve, int? hourlyRateBdt, bool confirm)
     {
         var actor = User.FindFirstValue(ClaimTypes.NameIdentifier);

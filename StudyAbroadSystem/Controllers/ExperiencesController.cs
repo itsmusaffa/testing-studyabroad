@@ -13,7 +13,9 @@ public class ExperiencesController(ApplicationDbContext db) : Controller
 {
     private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
     [HttpGet] public async Task<IActionResult> Index() => View(await db.AlumniExperiences.AsNoTracking()
-        .Where(x => x.Author.IsDiscoverable).Include(x => x.Author).OrderByDescending(x => x.Id).Take(100).ToListAsync());
+        .Where(x => x.Author.IsDiscoverable && x.Author.User.EmailConfirmed &&
+            db.UserRoles.Any(ur => ur.UserId == x.AuthorUserId && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Alumni)))
+        .Include(x => x.Author).OrderByDescending(x => x.Id).Take(100).ToListAsync());
     [HttpGet, Authorize(Roles = AppRoles.Alumni)] public async Task<IActionResult> Create()
     {
         var id = CurrentUserId; if (id is null) return Forbid();

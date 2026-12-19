@@ -37,6 +37,7 @@ await Run("application description and confirmed deletion reject stale or foreig
 await Run("alumni connection is owner-scoped and state-checked", AlumniConnectionState);
 await Run("hidden alumni profiles do not appear in the directory", HiddenAlumniAreNotDiscoverable);
 await Run("admin role grant is restricted and audited", AdminGrantIsAudited);
+await Run("role removal blocks active work, hides profiles and rotates security stamps", AdminRoleRemoval);
 await Run("sandbox tutor rate decisions require eligible tutor and current version", TutorRateApproval);
 await Run("fictional sandbox estimates use current approved rates and booking ownership", SandboxQuotesAreScoped);
 await Run("sandbox validation rejects untrusted or inconsistent provider responses", SandboxValidationIsFailClosed);
@@ -44,6 +45,7 @@ await Run("sandbox snapshots and inert intents enforce ownership and repeat hand
 await Run("sandbox session client rejects unsafe redirects and ambiguous responses", SandboxSessionIsFailClosed);
 await Run("local FAQ returns no invented answer for unknown search", FaqUnknownReturnsEmpty);
 await Run("booking state changes require the owning tutor", BookingOwnerAndState);
+await Run("booking requests require current confirmed tutor eligibility", BookingRequiresEligibleTutor);
 await Run("overlapping tutor bookings cannot both be accepted", BookingRejectsOverlap);
 await Run("student rescheduling releases acceptance and awaits review", BookingRescheduleResetsStatus);
 await Run("tutor profile visibility is controlled by its owner", TutorProfileVisibility);
@@ -398,9 +400,13 @@ static async Task AlumniConnectionState()
     var (connection, db) = await Setup();
     await using (connection) await using (db)
     {
+        (await db.Users.SingleAsync(x => x.Id == "student-b")).EmailConfirmed = true;
+        db.Roles.Add(new IdentityRole { Id = "fictional-alumni-role", Name = AppRoles.Alumni, NormalizedName = "ALUMNI" });
+        db.UserRoles.Add(new IdentityUserRole<string> { UserId = "student-b", RoleId = "fictional-alumni-role" });
         db.AlumniProfiles.Add(new AlumniProfile { UserId = "student-b", DisplayName = "Fictional alumni", IsDiscoverable = true });
         await db.SaveChangesAsync();
         Require(await Alumni(db, "student-a", AppRoles.Student).RequestConnection("student-b") is RedirectToActionResult, "Request did not redirect.");
+        Require(await Alumni(db, "student-a", AppRoles.Student).RequestConnection("student-b") is RedirectToActionResult && await db.ConnectRequests.CountAsync() == 1, "Duplicate connection was not handled.");
         var requestId = await db.ConnectRequests.Select(x => x.Id).SingleAsync();
         Require(await Alumni(db, "student-a", AppRoles.Alumni).Respond(requestId, ConnectStatus.Accepted) is NotFoundResult, "Non-owner could respond.");
         Require(await Alumni(db, "student-b", AppRoles.Alumni).Respond(requestId, ConnectStatus.Cancelled) is BadRequestResult, "Invalid response was accepted.");
@@ -446,6 +452,58 @@ static async Task AdminGrantIsAudited()
     Require(await controller.GrantRole(new RoleGrantInput { UserId = target.Id, Role = AppRoles.Tutor }) is RedirectToActionResult, "Grant failed.");
     Require(await users.IsInRoleAsync(target, AppRoles.Tutor), "Tutor role was not assigned.");
     Require(await db.AdminAuditEntries.CountAsync(x => x.ActorUserId == "synthetic-admin" && x.TargetUserId == target.Id && x.Action == "Grant:Tutor") == 1, "Grant audit was not written.");
+}
+static async Task AdminRoleRemoval()
+{
+    await using var connection = new SqliteConnection("Data Source=:memory:;Foreign Keys=True"); await connection.OpenAsync();
+    var services = new ServiceCollection(); services.AddLogging(); services.AddDataProtection();
+    services.AddDbContext<ApplicationDbContext>(options => options.UseSqlite(connection));
+    services.AddIdentity<ApplicationUser, IdentityRole>().AddEntityFrameworkStores<ApplicationDbContext>().AddDefaultTokenProviders();
+    await using var provider = services.BuildServiceProvider(); using var scope = provider.CreateScope();
+    var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+    var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+    var roles = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
+    await db.Database.EnsureCreatedAsync();
+    Require((await roles.CreateAsync(new IdentityRole(AppRoles.Tutor))).Succeeded && (await roles.CreateAsync(new IdentityRole(AppRoles.Alumni))).Succeeded, "Role setup failed.");
+    var target = new ApplicationUser { UserName = "fictional-role-target@example.invalid", Email = "fictional-role-target@example.invalid" };
+    var student = new ApplicationUser { UserName = "fictional-role-student@example.invalid", Email = "fictional-role-student@example.invalid" };
+    Require((await users.CreateAsync(target, "SyntheticPassword1!")).Succeeded && (await users.CreateAsync(student, "SyntheticPassword1!")).Succeeded, "Synthetic user setup failed.");
+    Require((await users.AddToRoleAsync(target, AppRoles.Tutor)).Succeeded && (await users.AddToRoleAsync(target, AppRoles.Alumni)).Succeeded, "Synthetic role setup failed.");
+    db.TutorProfiles.Add(new TutorProfile { UserId = target.Id, DisplayName = "Fictional tutor", IsDiscoverable = true });
+    db.AlumniProfiles.Add(new AlumniProfile { UserId = target.Id, DisplayName = "Fictional alumni", IsDiscoverable = true, IsVerifiedByAdmin = true });
+    await db.SaveChangesAsync();
+    db.TutorRateDecisions.Add(new TutorRateDecision { TutorUserId = target.Id, ActorUserId = "fictional-admin", HourlyRateBdt = 500 });
+    var booking = new BookingRequest { StudentUserId = student.Id, TutorUserId = target.Id, DurationMinutes = 60, StartUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3600 };
+    var link = new ConnectRequest { StudentUserId = student.Id, AlumniUserId = target.Id, Status = ConnectStatus.Accepted };
+    db.BookingRequests.Add(booking); db.ConnectRequests.Add(link);
+    var draft = new SopDraft { UserId = student.Id, Title = "Fictional draft", Body = "Synthetic text" };
+    db.SopDrafts.Add(draft); await db.SaveChangesAsync();
+    var review = new SopReviewRequest { SopDraftId = draft.Id, TutorUserId = target.Id, Status = SopReviewStatus.Completed };
+    db.SopReviewRequests.Add(review); await db.SaveChangesAsync();
+    var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "fictional-admin"), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test")) };
+    var admin = new AdminController(db, users, roles) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+    Require(await admin.RemoveRole(target.Id, AppRoles.Tutor, false) is BadRequestResult, "Role removal lacked confirmation.");
+    Require(await admin.RemoveRole(target.Id, AppRoles.Admin, true) is BadRequestResult, "Admin role removal was allowed.");
+    context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, target.Id), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test"));
+    Require(await admin.RemoveRole(target.Id, AppRoles.Tutor, true) is ForbidResult, "Self-removal was allowed.");
+    context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "fictional-admin"), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test"));
+    var stampBefore = await users.GetSecurityStampAsync(target);
+    await admin.RemoveRole(target.Id, AppRoles.Tutor, true);
+    await admin.RemoveRole(target.Id, AppRoles.Alumni, true);
+    Require(await users.IsInRoleAsync(target, AppRoles.Tutor) && await users.IsInRoleAsync(target, AppRoles.Alumni), "Active commitments did not block role removal.");
+    await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Cancelled));
+    await db.ConnectRequests.Where(x => x.Id == link.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, ConnectStatus.Cancelled));
+    await admin.RemoveRole(target.Id, AppRoles.Tutor, true);
+    Require(await users.IsInRoleAsync(target, AppRoles.Tutor), "A completed but unrevoked SOP review did not block removal.");
+    await db.SopReviewRequests.Where(x => x.Id == review.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, SopReviewStatus.Revoked));
+    Require(await admin.RemoveRole(target.Id, AppRoles.Tutor, true) is RedirectToActionResult, "Tutor role removal did not redirect.");
+    Require(!await users.IsInRoleAsync(target, AppRoles.Tutor) && await users.GetSecurityStampAsync(target) != stampBefore, "Tutor role or stamp was not changed.");
+    Require(!(await db.TutorProfiles.AsNoTracking().SingleAsync()).IsDiscoverable, "Tutor profile remained discoverable.");
+    Require((await db.TutorRateDecisions.AsNoTracking().OrderByDescending(x => x.Id).FirstAsync()).HourlyRateBdt is null, "Approved rate was not revoked.");
+    Require(await admin.RemoveRole(target.Id, AppRoles.Alumni, true) is RedirectToActionResult && !await users.IsInRoleAsync(target, AppRoles.Alumni), "Alumni role removal failed.");
+    var profile = await db.AlumniProfiles.AsNoTracking().SingleAsync();
+    Require(!profile.IsDiscoverable && !profile.IsVerifiedByAdmin, "Alumni profile remained discoverable or verified.");
+    Require(await db.AdminAuditEntries.CountAsync(x => x.TargetUserId == target.Id && (x.Action == "Remove:Tutor" || x.Action == "Remove:Alumni" || x.Action == "TutorRateRevoked")) == 3, "Role-removal audit was incomplete.");
 }
 static async Task TutorRateApproval()
 {
@@ -671,6 +729,24 @@ static BookingsController Bookings(ApplicationDbContext db, string id, string ro
         TempData = new TempDataDictionary(context, new MemoryTempDataProvider())
     };
 }
+static async Task BookingRequiresEligibleTutor()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        (await db.Users.SingleAsync(x => x.Id == "student-b")).EmailConfirmed = true;
+        db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor", IsDiscoverable = true });
+        await db.SaveChangesAsync();
+        var input = new BookingInput { TutorUserId = "student-b", StartUtc = DateTime.UtcNow.AddDays(2).ToString("yyyy-MM-dd'T'HH:mm", System.Globalization.CultureInfo.InvariantCulture), DurationMinutes = 60 };
+        Require(await Bookings(db, "student-a", AppRoles.Student).RequestSession(input) is NotFoundResult, "Tutor without current role accepted a booking.");
+        db.Roles.Add(new IdentityRole { Id = "booking-tutor-role", Name = AppRoles.Tutor, NormalizedName = "TUTOR" });
+        db.UserRoles.Add(new IdentityUserRole<string> { UserId = "student-b", RoleId = "booking-tutor-role" }); await db.SaveChangesAsync();
+        Require(await Bookings(db, "student-a", AppRoles.Student).RequestSession(input) is RedirectToActionResult, "Eligible tutor could not receive a request.");
+        await db.UserRoles.Where(x => x.UserId == "student-b" && x.RoleId == "booking-tutor-role").ExecuteDeleteAsync();
+        Require(await Bookings(db, "student-a", AppRoles.Student).RequestSession(input) is NotFoundResult, "Removed tutor role accepted another booking.");
+        Require(await db.BookingRequests.CountAsync() == 1 && await db.UserNotifications.CountAsync() == 1, "Ineligible booking or notification was created.");
+    }
+}
 static async Task BookingOwnerAndState()
 {
     var (connection, db) = await Setup();
@@ -788,6 +864,9 @@ static async Task ExperiencesRespectPrivacy()
     var (connection, db) = await Setup();
     await using (connection) await using (db)
     {
+        (await db.Users.SingleAsync(x => x.Id == "student-b")).EmailConfirmed = true;
+        db.Roles.Add(new IdentityRole { Id = "fictional-experience-role", Name = AppRoles.Alumni, NormalizedName = "ALUMNI" });
+        db.UserRoles.Add(new IdentityUserRole<string> { UserId = "student-b", RoleId = "fictional-experience-role" });
         var profile = new AlumniProfile { UserId = "student-b", DisplayName = "Fictional alumni", IsDiscoverable = false };
         db.AlumniProfiles.Add(profile); await db.SaveChangesAsync();
         Require(await Experiences(db, "student-b").Create(new ExperienceInput { Title = "Fictional story", Body = "Synthetic text." }) is RedirectToActionResult, "Experience was not saved.");
@@ -1007,6 +1086,7 @@ static Task SecurityAttributesDeclared()
     var admin = typeof(AdminController);
     Require(admin.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Admin), "Admin controller is not Admin-only.");
     Require(Attribute.IsDefined(admin.GetMethod("GrantRole")!, typeof(ValidateAntiForgeryTokenAttribute)), "Role grant has no antiforgery attribute.");
+    Require(Attribute.IsDefined(admin.GetMethod("RemoveRole")!, typeof(ValidateAntiForgeryTokenAttribute)), "Role removal has no antiforgery attribute.");
     Require(Attribute.IsDefined(admin.GetMethod("SetAlumniVerification")!, typeof(ValidateAntiForgeryTokenAttribute)), "Alumni verification has no antiforgery attribute.");
     Require(Attribute.IsDefined(admin.GetMethod("SetTutorRate")!, typeof(ValidateAntiForgeryTokenAttribute)), "Tutor rate decision has no antiforgery attribute.");
     foreach (var name in new[] { "RequestConnection", "Cancel" })

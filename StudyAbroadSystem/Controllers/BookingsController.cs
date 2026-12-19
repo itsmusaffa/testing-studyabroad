@@ -33,10 +33,20 @@ public class BookingsController(ApplicationDbContext db) : Controller
         if (input.DurationMinutes is < 1 or > 1440) ModelState.AddModelError(nameof(input.DurationMinutes), "Duration must be between 1 and 1,440 minutes.");
         if (!TryFutureUtc(input.StartUtc, out var start)) ModelState.AddModelError(nameof(input.StartUtc), "Enter a future UTC date and time.");
         if (!ModelState.IsValid) return View("Request", input);
-        if (!await db.TutorProfiles.AnyAsync(x => x.UserId == input.TutorUserId && x.IsDiscoverable)) return NotFound();
-        db.BookingRequests.Add(new BookingRequest { StudentUserId = userId, TutorUserId = input.TutorUserId, StartUnixSeconds = start, DurationMinutes = input.DurationMinutes });
+        // Eligibility must hold at insertion time, including after role removal.
+        var now = DateTimeOffset.UtcNow;
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var inserted = await db.Database.ExecuteSqlInterpolatedAsync($@"INSERT INTO [BookingRequests]
+            ([StudentUserId], [TutorUserId], [StartUnixSeconds], [DurationMinutes], [Status], [CreatedAtUtc], [UpdatedAtUtc])
+            SELECT {userId}, t.[UserId], {start}, {input.DurationMinutes}, {(int)BookingStatus.Pending}, {now}, {now}
+            FROM [TutorProfiles] AS t INNER JOIN [AspNetUsers] AS u ON u.[Id] = t.[UserId]
+            WHERE t.[UserId] = {input.TutorUserId} AND t.[IsDiscoverable] = 1 AND u.[EmailConfirmed] = 1
+            AND EXISTS (SELECT 1 FROM [AspNetUserRoles] AS ur INNER JOIN [AspNetRoles] AS r ON r.[Id] = ur.[RoleId]
+                        WHERE ur.[UserId] = t.[UserId] AND r.[Name] = {AppRoles.Tutor})");
+        if (inserted != 1) return NotFound();
         db.UserNotifications.Add(new UserNotification { RecipientUserId = input.TutorUserId, Target = NotificationTarget.TutorBookings, Message = "A student requested a session." });
-        await db.SaveChangesAsync(); TempData["Notice"] = "Your request is pending tutor review. No payment was taken."; return RedirectToAction(nameof(MyRequests));
+        await db.SaveChangesAsync(); await transaction.CommitAsync();
+        TempData["Notice"] = "Your request is pending tutor review. No payment was taken."; return RedirectToAction(nameof(MyRequests));
     }
     [HttpGet, Authorize(Roles = AppRoles.Student)] public async Task<IActionResult> MyRequests()
     {
