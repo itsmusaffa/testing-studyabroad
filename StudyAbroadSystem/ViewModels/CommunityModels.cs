@@ -53,8 +53,16 @@ public class TutorDirectoryPage
 {
     public string? Query { get; init; }
     public IReadOnlyList<TutorProfile> Profiles { get; init; } = Array.Empty<TutorProfile>();
+    public string? AfterUserId { get; init; }
+    public string? NextAfterUserId { get; init; }
 }
 
+public class OwnExperiencePage
+{
+    public IReadOnlyList<AlumniExperience> Posts { get; init; } = Array.Empty<AlumniExperience>();
+    public int? BeforeId { get; init; }
+    public int? NextBeforeId { get; init; }
+}
 public class ExperienceInput
 {
     public int Id { get; set; }

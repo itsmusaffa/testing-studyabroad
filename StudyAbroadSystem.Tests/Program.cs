@@ -58,9 +58,11 @@ await Run("booking requests require current confirmed tutor eligibility", Bookin
 await Run("overlapping tutor bookings cannot both be accepted", BookingRejectsOverlap);
 await Run("student rescheduling releases acceptance and awaits review", BookingRescheduleResetsStatus);
 await Run("tutor profile visibility is controlled by its owner", TutorProfileVisibility);
+await Run("tutor directory pages retain search and eligibility", TutorDirectoryPagination);
 await Run("alumni profile defaults to private for its owner", AlumniProfileIsOwnerScoped);
 await Run("comparison includes only the current student's shortlist", ComparisonIsOwnerScoped);
 await Run("experience posts respect ownership and discoverability", ExperiencesRespectPrivacy);
+await Run("own experience pages expose older posts without other authors", OwnExperiencePagination);
 await Run("former alumni can privately review and delete their retained posts", RetainedExperiencePrivacy);
 await Run("admin verification requires a different confirmed alumni account", AlumniVerificationIsAudited);
 await Run("document metadata is owner scoped and stale edits are rejected", DocumentMetadataOwnership);
@@ -90,6 +92,7 @@ await Run("practice edit and delete enforce ownership and revisions", PracticeEd
 await Run("admin audit history is paginated and restricted", AdminAuditPagination);
 await Run("fictional SOP review requires consent and current draft revision", SopReviewConsentAndRevision);
 await Run("SOP review history exposes old revocable requests only to draft owner", SopReviewHistoryPagination);
+await Run("SOP tutor invitation pagination preserves eligibility", SopTutorPagination);
 await Run("tutor SOP review inbox paginates without exposing other or revoked requests", SopTutorInboxPagination);
 Console.WriteLine($"{total - failures.Count}/{total} checks passed.");
 if (failures.Count > 0) { foreach (var failure in failures) Console.Error.WriteLine(failure); return 1; }
@@ -1008,6 +1011,35 @@ static TutorsController Tutors(ApplicationDbContext db, string id)
         TempData = new TempDataDictionary(context, new MemoryTempDataProvider())
     };
 }
+static async Task TutorDirectoryPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.Roles.Add(new IdentityRole { Id = "directory-tutor-role", Name = AppRoles.Tutor, NormalizedName = "TUTOR" });
+        for (var i = 0; i < 105; i++)
+        {
+            var id = $"tutor-{i:D3}";
+            db.Users.Add(new ApplicationUser { Id = id, UserName = id + "@example.invalid", EmailConfirmed = true });
+            db.UserRoles.Add(new IdentityUserRole<string> { UserId = id, RoleId = "directory-tutor-role" });
+            db.TutorProfiles.Add(new TutorProfile { UserId = id, DisplayName = "Fictional matching tutor", IsDiscoverable = true });
+        }
+        db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Hidden matching tutor", IsDiscoverable = false });
+        await db.SaveChangesAsync();
+        var controller = Tutors(db, "student-a");
+        var first = (await controller.Index("matching") as ViewResult)?.Model as TutorDirectoryPage;
+        Require(first is not null && first.Profiles.Count == 100 && first.NextAfterUserId is not null && first.Profiles.All(x => x.IsDiscoverable), "First directory page was incorrect.");
+        var older = (await controller.Index("matching", first!.NextAfterUserId) as ViewResult)?.Model as TutorDirectoryPage;
+        Require(older is not null && older.Query == "matching" && older.Profiles.Count == 5 && older.NextAfterUserId is null && older.Profiles.All(x => !first.Profiles.Any(y => y.UserId == x.UserId)), "Later directory page was inaccessible or duplicated.");
+        var hidden = (await controller.Index("Hidden") as ViewResult)?.Model as TutorDirectoryPage;
+        Require(hidden is not null && hidden.Profiles.Count == 0, "Hidden tutor appeared in search.");
+        var idToHide = older!.Profiles[0].UserId;
+        await db.TutorProfiles.Where(x => x.UserId == idToHide).ExecuteUpdateAsync(s => s.SetProperty(x => x.IsDiscoverable, false));
+        var refreshed = (await controller.Index("matching", first.NextAfterUserId) as ViewResult)?.Model as TutorDirectoryPage;
+        Require(refreshed is not null && refreshed.Profiles.Count == 4 && refreshed.Profiles.All(x => x.UserId != idToHide), "A hidden tutor remained visible after refreshing.");
+        Require(await controller.Index(null, " ") is BadRequestResult && await controller.Index(null, new string('x', 451)) is BadRequestResult, "Invalid directory cursor was accepted.");
+    }
+}
 static async Task TutorProfileVisibility()
 {
     var (connection, db) = await Setup();
@@ -1101,6 +1133,29 @@ static async Task RetainedExperiencePrivacy()
         Require(await owner.Delete(post.Id, post.UpdatedAtUtc, true) is RedirectToActionResult && await db.AlumniExperiences.AsNoTracking().AnyAsync(x => x.Id == post.Id), "Stale deletion removed a post.");
         Require(await owner.Delete(post.Id, newVersion, true, cursor) is RedirectToActionResult && !await db.AlumniExperiences.AsNoTracking().AnyAsync(x => x.Id == post.Id), "Owner could not delete their retained post.");
         Require(Attribute.IsDefined(typeof(RetainedExperiencesController), typeof(AuthorizeAttribute)) && Attribute.IsDefined(typeof(RetainedExperiencesController).GetMethod("Delete")!, typeof(ValidateAntiForgeryTokenAttribute)), "Retained post authorization declarations are missing.");
+    }
+}
+static async Task OwnExperiencePagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.AlumniProfiles.AddRange(new AlumniProfile { UserId = "student-a", DisplayName = "Fictional A" }, new AlumniProfile { UserId = "student-b", DisplayName = "Fictional B" });
+        await db.SaveChangesAsync();
+        for (var i = 0; i < 105; i++) db.AlumniExperiences.Add(new AlumniExperience { AuthorUserId = "student-a", Title = $"Fictional post {i}", Body = "Synthetic text" });
+        db.AlumniExperiences.Add(new AlumniExperience { AuthorUserId = "student-b", Title = "Other author's post", Body = "Other fictional text" });
+        await db.SaveChangesAsync();
+        var owner = Experiences(db, "student-a");
+        var first = (await owner.MyPosts() as ViewResult)?.Model as OwnExperiencePage;
+        Require(first is not null && first.Posts.Count == 100 && first.NextBeforeId.HasValue && first.Posts.All(x => x.AuthorUserId == "student-a"), "Own first page was incorrect or leaked another author's post.");
+        var cursor = first!.NextBeforeId!.Value;
+        db.AlumniExperiences.Add(new AlumniExperience { AuthorUserId = "student-a", Title = "New fictional post", Body = "Synthetic text" }); await db.SaveChangesAsync();
+        var older = (await owner.MyPosts(cursor) as ViewResult)?.Model as OwnExperiencePage;
+        Require(older is not null && older.Posts.Count == 5 && !older.NextBeforeId.HasValue && older.Posts.All(x => x.Id < cursor && x.AuthorUserId == "student-a"), "Older own posts were inaccessible or shifted.");
+        var post = older!.Posts[0];
+        Require(await Experiences(db, "student-b").Delete(post.Id, post.UpdatedAtUtc, true) is NotFoundResult, "Another author deleted an older post.");
+        Require(await owner.Delete(post.Id, post.UpdatedAtUtc, true) is RedirectToActionResult && !await db.AlumniExperiences.AsNoTracking().AnyAsync(x => x.Id == post.Id), "Owner could not delete older post.");
+        Require(await owner.MyPosts(0) is BadRequestResult, "Invalid cursor was accepted.");
     }
 }
 static async Task ExperiencesRespectPrivacy()
@@ -1875,6 +1930,36 @@ static async Task SopTutorInboxPagination()
         Require(await owner.Inbox(0) is BadRequestResult, "Invalid tutor inbox cursor was accepted.");
         Require(await owner.Respond(pending.Id, SopReviewStatus.Declined) is RedirectToActionResult && (await db.SopReviewRequests.AsNoTracking().SingleAsync(x => x.Id == pending.Id)).Status == SopReviewStatus.Declined, "Tutor could not respond to older request.");
         Require(typeof(SopReviewInboxItem).GetProperty("Body") is null, "Inbox item exposed the draft body.");
+    }
+}
+static async Task SopTutorPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.Roles.Add(new IdentityRole { Id = "tutor-role", Name = AppRoles.Tutor, NormalizedName = "TUTOR" });
+        for (var i = 0; i < 105; i++)
+        {
+            var id = $"tutor-{i:D3}";
+            db.Users.Add(new ApplicationUser { Id = id, UserName = id + "@example.invalid", EmailConfirmed = true });
+            db.UserRoles.Add(new IdentityUserRole<string> { UserId = id, RoleId = "tutor-role" });
+            db.TutorProfiles.Add(new TutorProfile { UserId = id, DisplayName = "Fictional tutor", IsDiscoverable = true });
+        }
+        db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Hidden tutor", IsDiscoverable = false });
+        var draft = new SopDraft { UserId = "student-a", Title = "Fictional draft", Body = "Fictional text" };
+        db.SopDrafts.Add(draft); await db.SaveChangesAsync();
+        var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "student-a"), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+        var controller = new SopReviewsController(db) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+        var first = (await controller.Share(draft.Id) as ViewResult)?.Model as SopReviewSharePage;
+        Require(first is not null && first.Tutors.Count == 100 && first.NextTutorAfter is not null && first.Tutors.All(x => x.IsDiscoverable), "First tutor page was incorrect.");
+        var older = (await controller.Share(draft.Id, tutorAfter: first!.NextTutorAfter) as ViewResult)?.Model as SopReviewSharePage;
+        Require(older is not null && older.Tutors.Count == 5 && older.NextTutorAfter is null && older.Tutors.All(x => !first.Tutors.Any(y => y.UserId == x.UserId)), "Later tutors were unavailable or duplicated.");
+        var searched = (await controller.Share(draft.Id, tutorQuery: "Hidden") as ViewResult)?.Model as SopReviewSharePage;
+        Require(searched is not null && searched.Tutors.Count == 0, "Hidden profile leaked through tutor search.");
+        Require(await controller.Share(draft.Id, tutorAfter: " ") is BadRequestResult && await controller.Share(draft.Id, tutorQuery: new string('x', 101)) is BadRequestResult, "Invalid tutor cursor or query was accepted.");
+        var target = older!.Tutors[0].UserId;
+        await db.TutorProfiles.Where(x => x.UserId == target).ExecuteUpdateAsync(s => s.SetProperty(x => x.IsDiscoverable, false));
+        Require(await controller.Invite(draft.Id, target) is NotFoundResult, "A tutor hidden after listing could be invited.");
     }
 }
 static async Task SopReviewHistoryPagination()

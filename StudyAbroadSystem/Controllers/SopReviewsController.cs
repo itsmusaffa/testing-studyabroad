@@ -15,21 +15,29 @@ public class SopReviewsController(ApplicationDbContext db) : Controller
 {
     private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
 
-    [HttpGet, Authorize(Roles = AppRoles.Student)] public async Task<IActionResult> Share(int id, int? beforeId = null)
+    [HttpGet, Authorize(Roles = AppRoles.Student)] public async Task<IActionResult> Share(int id, int? beforeId = null, string? tutorQuery = null, string? tutorAfter = null)
     {
         var userId = CurrentUserId; if (userId is null) return Forbid();
-        if (!ModelState.IsValid || id < 1 || (beforeId.HasValue && beforeId.Value < 1)) return BadRequest();
+        if (!ModelState.IsValid || id < 1 || (beforeId.HasValue && beforeId.Value < 1) ||
+            tutorQuery?.Length > 100 || (tutorAfter is not null && (string.IsNullOrWhiteSpace(tutorAfter) || tutorAfter.Length > 450))) return BadRequest();
+        tutorQuery = tutorQuery?.Trim();
         var draft = await db.SopDrafts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.UserId == userId);
         if (draft is null) return NotFound();
-        var tutors = await db.TutorProfiles.AsNoTracking().Where(x => x.IsDiscoverable && x.UserId != userId && x.User.EmailConfirmed &&
-            db.UserRoles.Any(ur => ur.UserId == x.UserId && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Tutor)))
-            .OrderBy(x => x.DisplayName).Take(100).ToListAsync();
+        // Stable identity order, independent of editable display names. Eligibility is checked again on invite.
+        var tutorQuerySet = db.TutorProfiles.AsNoTracking().Where(x => x.IsDiscoverable && x.UserId != userId && x.User.EmailConfirmed &&
+            db.UserRoles.Any(ur => ur.UserId == x.UserId && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Tutor)));
+        if (!string.IsNullOrWhiteSpace(tutorQuery)) tutorQuerySet = tutorQuerySet.Where(x => x.DisplayName.Contains(tutorQuery));
+        if (tutorAfter is not null) tutorQuerySet = tutorQuerySet.Where(x => string.Compare(x.UserId, tutorAfter) > 0);
+        var tutors = await tutorQuerySet.OrderBy(x => x.UserId).Take(101).ToListAsync();
+        var hasMoreTutors = tutors.Count > 100;
+        if (hasMoreTutors) tutors.RemoveAt(100);
         var query = db.SopReviewRequests.AsNoTracking().Where(x => x.SopDraftId == id && x.Draft.UserId == userId);
         if (beforeId.HasValue) query = query.Where(x => x.Id < beforeId.Value);
         var requests = await query.Include(x => x.Tutor).OrderByDescending(x => x.Id).Take(101).ToListAsync();
         var hasMore = requests.Count > 100;
         if (hasMore) requests.RemoveAt(100);
         return View(new SopReviewSharePage { Draft = draft, Tutors = tutors, Requests = requests,
+            TutorQuery = tutorQuery, TutorAfter = tutorAfter, NextTutorAfter = hasMoreTutors ? tutors[^1].UserId : null,
             BeforeId = beforeId, NextBeforeId = hasMore ? requests[^1].Id : null });
     }
 
