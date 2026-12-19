@@ -11,6 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 using StudyAbroadSystem.Controllers;
 using StudyAbroadSystem.Data;
 using StudyAbroadSystem.Models;
+using StudyAbroadSystem.Services;
 using StudyAbroadSystem.ViewModels;
 
 var failures = new List<string>();
@@ -30,12 +31,22 @@ await Run("planning records cannot be updated by another user", PlanningRecordRe
 await Run("planning rejects invalid categories and progress", PlanningRejectsInvalidValues);
 await Run("Identity confirmation, student role and reset token replay", IdentityConfirmationAndReplay);
 await Run("application tracker enforces owner isolation", ApplicationOwnerIsolation);
+await Run("application history pagination is owner scoped and stable", ApplicationPagination);
 await Run("application tracker refuses stale and invalid status changes", ApplicationStatusValidation);
+await Run("planning status and confirmed deletion reject stale or foreign records", PlanningMaintenance);
+await Run("application description and confirmed deletion reject stale or foreign records", ApplicationMaintenance);
 await Run("alumni connection is owner-scoped and state-checked", AlumniConnectionState);
 await Run("hidden alumni profiles do not appear in the directory", HiddenAlumniAreNotDiscoverable);
 await Run("admin role grant is restricted and audited", AdminGrantIsAudited);
+await Run("role removal blocks active work, hides profiles and rotates security stamps", AdminRoleRemoval);
+await Run("sandbox tutor rate decisions require eligible tutor and current version", TutorRateApproval);
+await Run("fictional sandbox estimates use current approved rates and booking ownership", SandboxQuotesAreScoped);
+await Run("sandbox validation rejects untrusted or inconsistent provider responses", SandboxValidationIsFailClosed);
+await Run("sandbox snapshots and inert intents enforce ownership and repeat handling", SandboxPriceSnapshotsAreScoped);
+await Run("sandbox session client rejects unsafe redirects and ambiguous responses", SandboxSessionIsFailClosed);
 await Run("local FAQ returns no invented answer for unknown search", FaqUnknownReturnsEmpty);
 await Run("booking state changes require the owning tutor", BookingOwnerAndState);
+await Run("booking requests require current confirmed tutor eligibility", BookingRequiresEligibleTutor);
 await Run("overlapping tutor bookings cannot both be accepted", BookingRejectsOverlap);
 await Run("student rescheduling releases acceptance and awaits review", BookingRescheduleResetsStatus);
 await Run("tutor profile visibility is controlled by its owner", TutorProfileVisibility);
@@ -44,9 +55,13 @@ await Run("comparison includes only the current student's shortlist", Comparison
 await Run("experience posts respect ownership and discoverability", ExperiencesRespectPrivacy);
 await Run("admin verification requires a different confirmed alumni account", AlumniVerificationIsAudited);
 await Run("document metadata is owner scoped and stale edits are rejected", DocumentMetadataOwnership);
-await Run("notification inbox and read action are owner scoped", NotificationsArePrivate);
+await Run("document metadata pagination is owner scoped and stable", DocumentPagination);
+await Run("notification inbox, read and deletion are owner scoped", NotificationsArePrivate);
+await Run("notification history is owner scoped and cursor paginated", NotificationPagination);
 await Run("messages require accepted connection membership and stop after disconnect", ConversationPrivacy);
 await Run("message history pages stay scoped and stable when new messages arrive", ConversationPagination);
+await Run("only senders can confirm deletion and export accepted conversations", ConversationDeletion);
+await Run("former participants can manage only their retained sent messages", RetainedMessagesArePrivate);
 await Run("dashboard counts only the current student's records", DashboardIsOwnerScoped);
 await Run("scholarship discovery filters sample records", ScholarshipDiscoveryFilters);
 await Run("planning category filters preserve owner isolation", PlanningCategoryFilter);
@@ -54,6 +69,7 @@ await Run("programme discovery combines search, destination and level filters", 
 await Run("planning edit enforces ownership and validates input", PlanningEditOwnership);
 await Run("percentage comparison validates user-supplied values", PercentageComparisonValidation);
 await Run("practice records are owner scoped and validated", PracticeRecordsAreOwnerScoped);
+await Run("fictional quiz checks complete valid answers without saving results", FictionalQuizIsGraded);
 await Run("starter checklist is limited to the authenticated owner and allowed categories", PlanningStarterChecklist);
 await Run("booking request actions preserve their route and request view", BookingRequestActionNames);
 await Run("fictional SOP drafts are owner scoped and reject stale edits", SopDraftOwnershipAndConcurrency);
@@ -250,7 +266,7 @@ static async Task PlanningRecordRejectsOtherUser()
     {
         var item = new PlanningEntry { UserId = "student-b", Title = "Sample reminder", Category = PlanningCategory.Document };
         db.PlanningEntries.Add(item); await db.SaveChangesAsync();
-        var result = await Planning(db, "student-a").SetStatus(item.Id, PlanningStatus.Complete);
+        var result = await Planning(db, "student-a").SetStatus(item.Id, PlanningStatus.Complete, item.UpdatedAtUtc);
         Require(result is NotFoundResult && item.Status == PlanningStatus.NotStarted, "Another user's status was changed or disclosed.");
     }
 }
@@ -262,7 +278,7 @@ static async Task PlanningRejectsInvalidValues()
         var controller = Planning(db, "student-a");
         var result = await controller.Create(new PlanningInput { Title = "Sample", Category = (PlanningCategory)999 });
         Require(result is ViewResult && await db.PlanningEntries.CountAsync() == 0, "Invalid category was accepted.");
-        Require(await Planning(db, "student-a").SetStatus(1, (PlanningStatus)999) is BadRequestResult, "Invalid status was accepted.");
+        Require(await Planning(db, "student-a").SetStatus(1, (PlanningStatus)999, DateTimeOffset.UtcNow) is BadRequestResult, "Invalid status was accepted.");
     }
 }
 static async Task IdentityConfirmationAndReplay()
@@ -304,6 +320,29 @@ static ApplicationsController Applications(ApplicationDbContext db, string id)
         TempData = new TempDataDictionary(context, new MemoryTempDataProvider())
     };
 }
+static async Task ApplicationPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var universityId = (await db.Universities.SingleAsync()).Id;
+        for (var i = 0; i < 205; i++) db.ApplicationRecords.Add(new ApplicationRecord { UserId = "student-a", UniversityId = universityId, ProgrammeDescription = $"Fictional {i}" });
+        db.ApplicationRecords.Add(new ApplicationRecord { UserId = "student-b", UniversityId = universityId, ProgrammeDescription = "Other fictional application" });
+        await db.SaveChangesAsync();
+        var owner = Applications(db, "student-a");
+        var first = (await owner.Index() as ViewResult)?.Model as ApplicationPage;
+        Require(first is not null && first.Entries.Count == 200 && first.NextBeforeId.HasValue && first.Entries.All(x => x.UserId == "student-a"), "Latest application page was incorrect or leaked records.");
+        var cursor = first!.NextBeforeId!.Value;
+        var ids = first.Entries.Select(x => x.Id).ToHashSet();
+        db.ApplicationRecords.Add(new ApplicationRecord { UserId = "student-a", UniversityId = universityId, ProgrammeDescription = "New fictional application" });
+        await db.SaveChangesAsync();
+        var older = (await owner.Index(cursor) as ViewResult)?.Model as ApplicationPage;
+        Require(older is not null && older.Entries.Count == 5 && !older.NextBeforeId.HasValue && older.Entries.All(x => x.UserId == "student-a" && x.Id < cursor && !ids.Contains(x.Id)), "Older application page was incorrect.");
+        var other = (await Applications(db, "student-b").Index(cursor) as ViewResult)?.Model as ApplicationPage;
+        Require(other is not null && other.Entries.All(x => x.UserId == "student-b"), "Another owner could read applications using a cursor.");
+        Require(await owner.Index(0) is BadRequestResult, "Invalid application cursor was accepted.");
+    }
+}
 static async Task ApplicationOwnerIsolation()
 {
     var (connection, db) = await Setup();
@@ -314,7 +353,7 @@ static async Task ApplicationOwnerIsolation()
         db.ApplicationRecords.Add(record); await db.SaveChangesAsync();
         var page = await Applications(db, "student-a").Index() as ViewResult;
         Require(page?.Model is ApplicationPage data && data.Entries.Count == 0, "Another user's application was visible.");
-        var result = await Applications(db, "student-a").SetStatus(record.Id, ReportedApplicationStatus.Planning, ReportedApplicationStatus.Submitted);
+        var result = await Applications(db, "student-a").SetStatus(record.Id, ReportedApplicationStatus.Planning, ReportedApplicationStatus.Submitted, record.UpdatedAtUtc);
         Require(result is NotFoundResult, "Another user's application was updated or disclosed.");
         Require((await db.ApplicationRecords.AsNoTracking().SingleAsync()).Status == ReportedApplicationStatus.Planning, "Another user's status changed.");
     }
@@ -328,10 +367,50 @@ static async Task ApplicationStatusValidation()
         var record = new ApplicationRecord { UserId = "student-a", UniversityId = university.Id, ProgrammeDescription = "Fictional programme" };
         db.ApplicationRecords.Add(record); await db.SaveChangesAsync();
         var controller = Applications(db, "student-a");
-        Require(await controller.SetStatus(record.Id, ReportedApplicationStatus.Planning, (ReportedApplicationStatus)999) is BadRequestResult, "Invalid status was accepted.");
-        await controller.SetStatus(record.Id, ReportedApplicationStatus.Planning, ReportedApplicationStatus.Submitted);
-        await controller.SetStatus(record.Id, ReportedApplicationStatus.Planning, ReportedApplicationStatus.Withdrawn);
+        Require(await controller.SetStatus(record.Id, ReportedApplicationStatus.Planning, (ReportedApplicationStatus)999, record.UpdatedAtUtc) is BadRequestResult, "Invalid status was accepted.");
+        await controller.SetStatus(record.Id, ReportedApplicationStatus.Planning, ReportedApplicationStatus.Submitted, record.UpdatedAtUtc);
+        await controller.SetStatus(record.Id, ReportedApplicationStatus.Planning, ReportedApplicationStatus.Withdrawn, record.UpdatedAtUtc);
         Require((await db.ApplicationRecords.AsNoTracking().SingleAsync()).Status == ReportedApplicationStatus.Submitted, "A stale status change overwrote a newer update.");
+    }
+}
+static async Task PlanningMaintenance()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var item = new PlanningEntry { UserId = "student-a", Title = "Fictional reminder", Category = PlanningCategory.Application };
+        db.PlanningEntries.Add(item); await db.SaveChangesAsync();
+        var owner = Planning(db, "student-a");
+        Require(await owner.Delete(item.Id, item.UpdatedAtUtc, false) is BadRequestResult, "Reminder deletion did not require confirmation.");
+        Require(await Planning(db, "student-b").Delete(item.Id, item.UpdatedAtUtc, true) is NotFoundResult, "Another user could delete a reminder.");
+        Require(await owner.SetStatus(item.Id, PlanningStatus.InProgress, item.UpdatedAtUtc) is RedirectToActionResult, "Owner could not set status.");
+        await owner.SetStatus(item.Id, PlanningStatus.Complete, item.UpdatedAtUtc);
+        await owner.Delete(item.Id, item.UpdatedAtUtc, true);
+        var current = await db.PlanningEntries.AsNoTracking().SingleAsync();
+        Require(current.Status == PlanningStatus.InProgress, "Stale status or delete changed reminder.");
+        Require(await owner.Delete(item.Id, current.UpdatedAtUtc, true) is RedirectToActionResult, "Owner could not delete current reminder.");
+        Require(!await db.PlanningEntries.AsNoTracking().AnyAsync(), "Confirmed reminder deletion failed.");
+    }
+}
+static async Task ApplicationMaintenance()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var university = await db.Universities.SingleAsync();
+        var item = new ApplicationRecord { UserId = "student-a", UniversityId = university.Id, ProgrammeDescription = "Fictional programme" };
+        db.ApplicationRecords.Add(item); await db.SaveChangesAsync();
+        var owner = Applications(db, "student-a");
+        Require(await owner.Delete(item.Id, item.UpdatedAtUtc, false) is BadRequestResult, "Application deletion did not require confirmation.");
+        Require(await Applications(db, "student-b").UpdateDescription(item.Id, "Other", item.UpdatedAtUtc) is NotFoundResult, "Another user could edit a record.");
+        Require(await Applications(db, "student-b").Delete(item.Id, item.UpdatedAtUtc, true) is NotFoundResult, "Another user could delete a record.");
+        Require(await owner.UpdateDescription(item.Id, "Updated fictional programme", item.UpdatedAtUtc) is RedirectToActionResult, "Owner could not edit a record.");
+        await owner.SetStatus(item.Id, ReportedApplicationStatus.Planning, ReportedApplicationStatus.Submitted, item.UpdatedAtUtc);
+        await owner.Delete(item.Id, item.UpdatedAtUtc, true);
+        var current = await db.ApplicationRecords.AsNoTracking().SingleAsync();
+        Require(current.ProgrammeDescription == "Updated fictional programme" && current.Status == ReportedApplicationStatus.Planning, "Stale action overwrote or deleted the record.");
+        Require(await owner.Delete(item.Id, current.UpdatedAtUtc, true) is RedirectToActionResult, "Owner could not delete current record.");
+        Require(!await db.ApplicationRecords.AsNoTracking().AnyAsync(), "Confirmed application deletion failed.");
     }
 }
 static AlumniController Alumni(ApplicationDbContext db, string id, string role)
@@ -348,9 +427,13 @@ static async Task AlumniConnectionState()
     var (connection, db) = await Setup();
     await using (connection) await using (db)
     {
+        (await db.Users.SingleAsync(x => x.Id == "student-b")).EmailConfirmed = true;
+        db.Roles.Add(new IdentityRole { Id = "fictional-alumni-role", Name = AppRoles.Alumni, NormalizedName = "ALUMNI" });
+        db.UserRoles.Add(new IdentityUserRole<string> { UserId = "student-b", RoleId = "fictional-alumni-role" });
         db.AlumniProfiles.Add(new AlumniProfile { UserId = "student-b", DisplayName = "Fictional alumni", IsDiscoverable = true });
         await db.SaveChangesAsync();
         Require(await Alumni(db, "student-a", AppRoles.Student).RequestConnection("student-b") is RedirectToActionResult, "Request did not redirect.");
+        Require(await Alumni(db, "student-a", AppRoles.Student).RequestConnection("student-b") is RedirectToActionResult && await db.ConnectRequests.CountAsync() == 1, "Duplicate connection was not handled.");
         var requestId = await db.ConnectRequests.Select(x => x.Id).SingleAsync();
         Require(await Alumni(db, "student-a", AppRoles.Alumni).Respond(requestId, ConnectStatus.Accepted) is NotFoundResult, "Non-owner could respond.");
         Require(await Alumni(db, "student-b", AppRoles.Alumni).Respond(requestId, ConnectStatus.Cancelled) is BadRequestResult, "Invalid response was accepted.");
@@ -397,6 +480,267 @@ static async Task AdminGrantIsAudited()
     Require(await users.IsInRoleAsync(target, AppRoles.Tutor), "Tutor role was not assigned.");
     Require(await db.AdminAuditEntries.CountAsync(x => x.ActorUserId == "synthetic-admin" && x.TargetUserId == target.Id && x.Action == "Grant:Tutor") == 1, "Grant audit was not written.");
 }
+static async Task AdminRoleRemoval()
+{
+    await using var connection = new SqliteConnection("Data Source=:memory:;Foreign Keys=True"); await connection.OpenAsync();
+    var services = new ServiceCollection(); services.AddLogging(); services.AddDataProtection();
+    services.AddDbContext<ApplicationDbContext>(options => options.UseSqlite(connection));
+    services.AddIdentity<ApplicationUser, IdentityRole>().AddEntityFrameworkStores<ApplicationDbContext>().AddDefaultTokenProviders();
+    await using var provider = services.BuildServiceProvider(); using var scope = provider.CreateScope();
+    var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+    var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+    var roles = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
+    await db.Database.EnsureCreatedAsync();
+    Require((await roles.CreateAsync(new IdentityRole(AppRoles.Tutor))).Succeeded && (await roles.CreateAsync(new IdentityRole(AppRoles.Alumni))).Succeeded, "Role setup failed.");
+    var target = new ApplicationUser { UserName = "fictional-role-target@example.invalid", Email = "fictional-role-target@example.invalid" };
+    var student = new ApplicationUser { UserName = "fictional-role-student@example.invalid", Email = "fictional-role-student@example.invalid" };
+    Require((await users.CreateAsync(target, "SyntheticPassword1!")).Succeeded && (await users.CreateAsync(student, "SyntheticPassword1!")).Succeeded, "Synthetic user setup failed.");
+    Require((await users.AddToRoleAsync(target, AppRoles.Tutor)).Succeeded && (await users.AddToRoleAsync(target, AppRoles.Alumni)).Succeeded, "Synthetic role setup failed.");
+    db.TutorProfiles.Add(new TutorProfile { UserId = target.Id, DisplayName = "Fictional tutor", IsDiscoverable = true });
+    db.AlumniProfiles.Add(new AlumniProfile { UserId = target.Id, DisplayName = "Fictional alumni", IsDiscoverable = true, IsVerifiedByAdmin = true });
+    await db.SaveChangesAsync();
+    db.TutorRateDecisions.Add(new TutorRateDecision { TutorUserId = target.Id, ActorUserId = "fictional-admin", HourlyRateBdt = 500 });
+    var booking = new BookingRequest { StudentUserId = student.Id, TutorUserId = target.Id, DurationMinutes = 60, StartUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3600 };
+    var link = new ConnectRequest { StudentUserId = student.Id, AlumniUserId = target.Id, Status = ConnectStatus.Accepted };
+    db.BookingRequests.Add(booking); db.ConnectRequests.Add(link);
+    var draft = new SopDraft { UserId = student.Id, Title = "Fictional draft", Body = "Synthetic text" };
+    db.SopDrafts.Add(draft); await db.SaveChangesAsync();
+    var review = new SopReviewRequest { SopDraftId = draft.Id, TutorUserId = target.Id, Status = SopReviewStatus.Completed };
+    db.SopReviewRequests.Add(review); await db.SaveChangesAsync();
+    var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "fictional-admin"), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test")) };
+    var admin = new AdminController(db, users, roles) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+    Require(await admin.RemoveRole(target.Id, AppRoles.Tutor, false) is BadRequestResult, "Role removal lacked confirmation.");
+    Require(await admin.RemoveRole(target.Id, AppRoles.Admin, true) is BadRequestResult, "Admin role removal was allowed.");
+    context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, target.Id), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test"));
+    Require(await admin.RemoveRole(target.Id, AppRoles.Tutor, true) is ForbidResult, "Self-removal was allowed.");
+    context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "fictional-admin"), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test"));
+    var stampBefore = await users.GetSecurityStampAsync(target);
+    await admin.RemoveRole(target.Id, AppRoles.Tutor, true);
+    await admin.RemoveRole(target.Id, AppRoles.Alumni, true);
+    Require(await users.IsInRoleAsync(target, AppRoles.Tutor) && await users.IsInRoleAsync(target, AppRoles.Alumni), "Active commitments did not block role removal.");
+    await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Cancelled));
+    await db.ConnectRequests.Where(x => x.Id == link.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, ConnectStatus.Cancelled));
+    await admin.RemoveRole(target.Id, AppRoles.Tutor, true);
+    Require(await users.IsInRoleAsync(target, AppRoles.Tutor), "A completed but unrevoked SOP review did not block removal.");
+    await db.SopReviewRequests.Where(x => x.Id == review.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, SopReviewStatus.Revoked));
+    Require(await admin.RemoveRole(target.Id, AppRoles.Tutor, true) is RedirectToActionResult, "Tutor role removal did not redirect.");
+    Require(!await users.IsInRoleAsync(target, AppRoles.Tutor) && await users.GetSecurityStampAsync(target) != stampBefore, "Tutor role or stamp was not changed.");
+    Require(!(await db.TutorProfiles.AsNoTracking().SingleAsync()).IsDiscoverable, "Tutor profile remained discoverable.");
+    Require((await db.TutorRateDecisions.AsNoTracking().OrderByDescending(x => x.Id).FirstAsync()).HourlyRateBdt is null, "Approved rate was not revoked.");
+    Require(await admin.RemoveRole(target.Id, AppRoles.Alumni, true) is RedirectToActionResult && !await users.IsInRoleAsync(target, AppRoles.Alumni), "Alumni role removal failed.");
+    var profile = await db.AlumniProfiles.AsNoTracking().SingleAsync();
+    Require(!profile.IsDiscoverable && !profile.IsVerifiedByAdmin, "Alumni profile remained discoverable or verified.");
+    Require(await db.AdminAuditEntries.CountAsync(x => x.TargetUserId == target.Id && (x.Action == "Remove:Tutor" || x.Action == "Remove:Alumni" || x.Action == "TutorRateRevoked")) == 3, "Role-removal audit was incomplete.");
+}
+static async Task TutorRateApproval()
+{
+    await using var connection = new SqliteConnection("Data Source=:memory:;Foreign Keys=True");
+    await connection.OpenAsync();
+    var services = new ServiceCollection(); services.AddLogging(); services.AddDataProtection();
+    services.AddDbContext<ApplicationDbContext>(options => options.UseSqlite(connection));
+    services.AddIdentity<ApplicationUser, IdentityRole>().AddEntityFrameworkStores<ApplicationDbContext>().AddDefaultTokenProviders();
+    await using var provider = services.BuildServiceProvider(); using var scope = provider.CreateScope();
+    var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+    var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+    var roles = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
+    await db.Database.EnsureCreatedAsync();
+    Require((await roles.CreateAsync(new IdentityRole(AppRoles.Tutor))).Succeeded, "Tutor role setup failed.");
+    var tutor = new ApplicationUser { UserName = "fictional-rate@example.invalid", Email = "fictional-rate@example.invalid" };
+    Require((await users.CreateAsync(tutor, "SyntheticPassword1!")).Succeeded, "Synthetic account creation failed.");
+    db.TutorProfiles.Add(new TutorProfile { UserId = tutor.Id, DisplayName = "Fictional tutor", HourlyRateBdt = 123 });
+    await db.SaveChangesAsync();
+    var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "synthetic-admin"), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test")) };
+    var controller = new AdminController(db, users, roles) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+    Require(await controller.SetTutorRate(tutor.Id, 0, true, 500, false) is BadRequestResult, "Approval lacked confirmation.");
+    Require(await controller.SetTutorRate(tutor.Id, 0, true, 0, true) is BadRequestResult, "Zero rate was accepted.");
+    await controller.SetTutorRate(tutor.Id, 0, true, 500, true);
+    Require(await db.TutorRateDecisions.CountAsync() == 0, "An unconfirmed account without Tutor role got an approved rate.");
+    Require((await users.ConfirmEmailAsync(tutor, await users.GenerateEmailConfirmationTokenAsync(tutor))).Succeeded, "Synthetic confirmation failed.");
+    Require((await users.AddToRoleAsync(tutor, AppRoles.Tutor)).Succeeded, "Tutor role grant failed.");
+    context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, tutor.Id), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test"));
+    Require(await controller.SetTutorRate(tutor.Id, 0, true, 500, true) is ForbidResult, "Self approval was allowed.");
+    context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "synthetic-admin"), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test"));
+    await controller.SetTutorRate(tutor.Id, 0, true, 500, true);
+    var first = await db.TutorRateDecisions.AsNoTracking().SingleAsync();
+    Require(first.HourlyRateBdt == 500 && first.ActorUserId == "synthetic-admin", "Approval was not recorded.");
+    Require((await db.TutorProfiles.AsNoTracking().SingleAsync()).HourlyRateBdt == 123, "Self-reported rate was overwritten.");
+    await controller.SetTutorRate(tutor.Id, 0, true, 600, true);
+    Require(await db.TutorRateDecisions.CountAsync() == 1, "Stale approval changed the rate.");
+    await controller.SetTutorRate(tutor.Id, first.Id, false, null, true);
+    var decisions = await db.TutorRateDecisions.AsNoTracking().OrderBy(x => x.Id).ToListAsync();
+    Require(decisions.Count == 2 && decisions[1].HourlyRateBdt == null, "Revocation was not recorded.");
+    Require(await db.AdminAuditEntries.CountAsync(x => x.TargetUserId == tutor.Id && (x.Action == "TutorRateApproved" || x.Action == "TutorRateRevoked")) == 2, "Rate decisions were not audited.");
+}
+static async Task SandboxQuotesAreScoped()
+{
+    Require(SandboxQuoteCalculator.TotalPaisa(1, 1) == 2, "Fractional paisa was not rounded half up.");
+    Require(SandboxQuoteCalculator.TotalPaisa(3, 1) == 5, "Exact paisa calculation is wrong.");
+    Require(SandboxQuoteCalculator.TotalPaisa(1_000_000, 1440) == 2_400_000_000L, "Large amount overflowed or was miscalculated.");
+    var invalidRejected = false;
+    try { SandboxQuoteCalculator.TotalPaisa(0, 60); } catch (ArgumentOutOfRangeException) { invalidRejected = true; }
+    Require(invalidRejected, "Invalid rate was accepted by calculator.");
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var tutor = await db.Users.SingleAsync(x => x.Id == "student-b"); tutor.EmailConfirmed = true;
+        db.TutorProfiles.Add(new TutorProfile { UserId = tutor.Id, DisplayName = "Fictional tutor", HourlyRateBdt = 999 });
+        db.Roles.Add(new IdentityRole { Id = "fictional-tutor-role", Name = AppRoles.Tutor, NormalizedName = "TUTOR" });
+        db.UserRoles.Add(new IdentityUserRole<string> { UserId = tutor.Id, RoleId = "fictional-tutor-role" });
+        await db.SaveChangesAsync();
+        var booking = new BookingRequest { StudentUserId = "student-a", TutorUserId = tutor.Id, Status = BookingStatus.Accepted, StartUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 7200, DurationMinutes = 30 };
+        db.BookingRequests.Add(booking); await db.SaveChangesAsync();
+        var owner = Bookings(db, "student-a", AppRoles.Student);
+        Require(await Bookings(db, "student-b", AppRoles.Student).SandboxQuote(booking.Id) is NotFoundResult, "Another user accessed the estimate.");
+        var absent = (await owner.SandboxQuote(booking.Id) as ViewResult)?.Model as SandboxQuotePage;
+        Require(absent is not null && absent.TotalPaisa is null, "Self-reported rate was treated as approved.");
+        db.TutorRateDecisions.Add(new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = 500 });
+        await db.SaveChangesAsync();
+        var quote = (await owner.SandboxQuote(booking.Id) as ViewResult)?.Model as SandboxQuotePage;
+        Require(quote is not null && quote.HourlyRateBdt == 500 && quote.TotalPaisa == 25000, "Approved rate or duration calculation was not used.");
+        db.TutorRateDecisions.Add(new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = null });
+        await db.SaveChangesAsync();
+        var revoked = (await owner.SandboxQuote(booking.Id) as ViewResult)?.Model as SandboxQuotePage;
+        Require(revoked is not null && revoked.TotalPaisa is null, "Revoked rate was used.");
+        await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Pending));
+        Require(await owner.SandboxQuote(booking.Id) is NotFoundResult, "A pending booking received an estimate.");
+    }
+}
+static Task FictionalQuizIsGraded()
+{
+    static FictionalQuizController AsStudent()
+    {
+        var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "fictional-student"), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+        return new FictionalQuizController { ControllerContext = new ControllerContext { HttpContext = context } };
+    }
+    var page = AsStudent().Index() as ViewResult;
+    Require(page?.Model is FictionalQuizPage q && q.Questions.Count == 5 && q.Feedback is null, "Quiz questions were not presented without results.");
+    Require(typeof(FictionalQuizQuestion).GetProperty("Correct") is null, "The question view model exposes an answer property.");
+    var invalid = AsStudent();
+    var missing = invalid.Check(new Dictionary<int, string> { [1] = "B" }) as ViewResult;
+    Require(missing?.Model is FictionalQuizPage incomplete && incomplete.Feedback is null && !invalid.ModelState.IsValid, "Incomplete answers were graded.");
+    var unknown = AsStudent();
+    Require(unknown.Check(new Dictionary<int, string> { [1] = "Z", [2] = "B", [3] = "A", [4] = "B", [5] = "B" }) is ViewResult && !unknown.ModelState.IsValid, "Invalid option was accepted.");
+    var answers = new Dictionary<int, string> { [1] = "B", [2] = "B", [3] = "A", [4] = "B", [5] = "A" };
+    var result = AsStudent().Check(answers) as ViewResult;
+    Require(result?.Model is FictionalQuizPage graded && graded.CorrectCount == 4 && graded.Feedback?.Count == 5 && !graded.Feedback[4].IsCorrect, "Quiz grading was incorrect.");
+    Require(typeof(FictionalQuizController).GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Quiz has no Student role requirement.");
+    Require(Attribute.IsDefined(typeof(FictionalQuizController).GetMethod("Check")!, typeof(ValidateAntiForgeryTokenAttribute)), "Quiz POST has no antiforgery attribute.");
+    return Task.CompletedTask;
+}
+static async Task SandboxPriceSnapshotsAreScoped()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var tutor = await db.Users.SingleAsync(x => x.Id == "student-b"); tutor.EmailConfirmed = true;
+        db.TutorProfiles.Add(new TutorProfile { UserId = tutor.Id, DisplayName = "Fictional tutor", HourlyRateBdt = 999 });
+        db.Roles.Add(new IdentityRole { Id = "snapshot-tutor-role", Name = AppRoles.Tutor, NormalizedName = "TUTOR" });
+        db.UserRoles.Add(new IdentityUserRole<string> { UserId = tutor.Id, RoleId = "snapshot-tutor-role" });
+        await db.SaveChangesAsync();
+        var booking = new BookingRequest { StudentUserId = "student-a", TutorUserId = tutor.Id, Status = BookingStatus.Accepted, StartUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 7200, DurationMinutes = 30 };
+        var rate = new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = 500 };
+        db.BookingRequests.Add(booking); db.TutorRateDecisions.Add(rate); await db.SaveChangesAsync();
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-b", booking.Id, rate.Id, booking.StartUnixSeconds, 30) is null, "A different user captured a snapshot.");
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 31) is null, "Stale booking duration was accepted.");
+        var key = await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30);
+        Require(key is not null, "Current owned booking could not be captured.");
+        var snapshot = await db.SandboxPriceSnapshots.AsNoTracking().SingleAsync();
+        Require(snapshot.SnapshotKey == key && snapshot.StudentUserId == "student-a" && snapshot.TutorRateDecisionId == rate.Id && snapshot.HourlyRateBdt == 500 && snapshot.AmountPaisa == 25000, "Snapshot did not use current server-owned values.");
+        Require(await SandboxPaymentIntentService.PrepareAsync(db, "student-b", key) is null, "Another user prepared an intent.");
+        var firstIntent = await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key);
+        var replay = await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key);
+        Require(firstIntent is not null && replay is not null && firstIntent.Id == replay.Id && firstIntent.TransactionId == replay.TransactionId, "Same snapshot did not return the same intent.");
+        var anotherKey = await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30);
+        Require(anotherKey is not null && await SandboxPaymentIntentService.PrepareAsync(db, "student-a", anotherKey) is null, "A different snapshot created a second intent for one booking.");
+        Require(await db.SandboxPaymentIntents.CountAsync() == 1, "Duplicate intents were persisted.");
+        string Payload(string val, string amount = "250.00", string status = "VALID", string risk = "0") =>
+            $"{{\"status\":\"{status}\",\"tran_id\":\"{firstIntent!.TransactionId}\",\"val_id\":\"{val}\",\"currency_type\":\"BDT\",\"currency_amount\":\"{amount}\",\"risk_level\":\"{risk}\"}}";
+        var handler = new SyntheticValidationHandler { Body = Payload("FICTIONAL-VAL", amount: "251.00") };
+        using var validator = new SandboxOrderValidator(handler);
+        async Task<SandboxEvidenceResult> Record(string val) => await SandboxEvidenceRecorder.RecordAsync(db, validator, "synthetic-store", "synthetic-secret", firstIntent!.TransactionId, val);
+        Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.Rejected && !await db.SandboxValidationEvidence.AnyAsync(), "Incorrect amount created evidence.");
+        handler.Body = Payload("FICTIONAL-VAL", risk: "1");
+        Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.NeedsReview && !await db.SandboxValidationEvidence.AnyAsync(), "Risky response created evidence.");
+        handler.Body = Payload("FICTIONAL-VAL");
+        Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.RecordedForReview, "Matching synthetic evidence was not recorded for review.");
+        handler.Body = Payload("FICTIONAL-VAL", status: "VALIDATED");
+        Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.Duplicate, "Duplicate evidence was not idempotent.");
+        handler.Body = Payload("OTHER-VAL");
+        Require(await Record("OTHER-VAL") == SandboxEvidenceResult.Conflict && await db.SandboxValidationEvidence.CountAsync() == 1, "Conflicting validation created evidence.");
+        db.TutorRateDecisions.Add(new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = null }); await db.SaveChangesAsync();
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30) is null, "Revoked rate was captured.");
+        var smallRate = new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = 1 };
+        db.TutorRateDecisions.Add(smallRate); await db.SaveChangesAsync();
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, smallRate.Id, booking.StartUnixSeconds, 30) is null, "Below-sandbox-minimum amount was captured.");
+        var restoredRate = new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = 500 };
+        db.TutorRateDecisions.Add(restoredRate); await db.SaveChangesAsync();
+        await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Cancelled));
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, restoredRate.Id, booking.StartUnixSeconds, 30) is null, "Cancelled booking was captured.");
+        Require(await db.SandboxPriceSnapshots.CountAsync() == 2, "Rejected requests changed stored snapshots.");
+    }
+}
+static async Task SandboxValidationIsFailClosed()
+{
+    const string ok = "{\"status\":\"VALID\",\"tran_id\":\"SYNTHETIC-TXN\",\"val_id\":\"SYNTHETIC-VAL\",\"currency_type\":\"BDT\",\"currency_amount\":\"12.34\",\"currency\":\"BDT\",\"amount\":\"12.34\",\"risk_level\":\"0\"}";
+    var handler = new SyntheticValidationHandler { Body = ok };
+    using var validator = new SandboxOrderValidator(handler);
+    async Task<SandboxValidationResult> Validate() => await validator.ValidateAsync("synthetic-store", "synthetic-secret", "SYNTHETIC-VAL", "SYNTHETIC-TXN", 1234);
+    Require(await Validate() == SandboxValidationResult.Matches, "Valid synthetic response did not match.");
+    Require(handler.LastHost == "sandbox.sslcommerz.com" && handler.LastPath == "/validator/api/validationserverAPI.php", "Validation did not use the fixed sandbox endpoint.");
+    handler.Body = ok.Replace("VALID\"", "VALIDATED\"");
+    Require(await Validate() == SandboxValidationResult.Matches, "Repeated validation response was rejected.");
+    handler.Body = ok.Replace("SYNTHETIC-TXN", "OTHER-TXN");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Different transaction matched.");
+    handler.Body = ok.Replace("SYNTHETIC-VAL", "OTHER-VAL");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Different validation ID matched.");
+    handler.Body = ok.Replace("12.34", "12.35");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Different amount matched.");
+    handler.Body = ok.Replace("BDT", "USD");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Different currency matched.");
+    handler.Body = ok.Replace("\"risk_level\":\"0\"", "\"risk_level\":\"1\"");
+    Require(await Validate() == SandboxValidationResult.Review, "Risk flag was ignored.");
+    handler.Body = ok.Replace("\"status\":\"VALID\"", "\"status\":\"VALID\",\"status\":\"VALID\"");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Duplicate JSON field was accepted.");
+    handler.Body = "not json";
+    Require(await Validate() == SandboxValidationResult.Rejected, "Malformed JSON was accepted.");
+    handler.Body = new string('x', 65537);
+    Require(await Validate() == SandboxValidationResult.Unavailable, "Oversized response was accepted.");
+    handler.Body = ok; handler.StatusCode = System.Net.HttpStatusCode.Redirect;
+    Require(await Validate() == SandboxValidationResult.Unavailable, "Redirect was accepted.");
+    var calls = handler.Calls;
+    Require(await validator.ValidateAsync("synthetic-store", "synthetic-secret", "../invalid", "SYNTHETIC-TXN", 1234) == SandboxValidationResult.Rejected && handler.Calls == calls, "Invalid ID caused a request.");
+}
+static async Task SandboxSessionIsFailClosed()
+{
+    const string ok = "{\"status\":\"SUCCESS\",\"sessionkey\":\"SYNTHETICSESSION\",\"GatewayPageURL\":\"https://sandbox.sslcommerz.com/EasyCheckOut/synthetic\"}";
+    var handler = new SyntheticSessionHandler { Body = ok };
+    using var client = new SandboxSessionClient(handler);
+    var snapshot = new SandboxPriceSnapshot { AmountPaisa = 1234 };
+    var origin = new Uri("https://fictional.example.invalid/");
+    async Task<SandboxSessionResult> Create() => await client.CreateAsync("synthetic-store", "synthetic-secret", origin, snapshot, "SYNTHETIC-TXN");
+    var result = await Create();
+    Require(result.Outcome == SandboxSessionOutcome.ReadyForSandboxRedirect && result.GatewayUrl?.Host == "sandbox.sslcommerz.com", "Synthetic sandbox session was not parsed.");
+    Require(handler.Host == "sandbox.sslcommerz.com" && handler.Path == "/gwprocess/v4/api.php" && handler.Method == "POST", "Client did not use the fixed sandbox POST endpoint.");
+    Require(handler.Amount == "12.34" && handler.Currency == "BDT" && handler.Callback == "https://fictional.example.invalid/SandboxPayments/Ipn", "Server amount, currency or configured callback was wrong.");
+    Require(!result.ToString().Contains("synthetic", StringComparison.OrdinalIgnoreCase), "Result string exposed a gateway URL.");
+    handler.Body = ok.Replace("sandbox.sslcommerz.com/EasyCheckOut/synthetic", "sandbox.sslcommerz.com.attacker.invalid/fake");
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Lookalike redirect host was accepted.");
+    handler.Body = ok.Replace("https://sandbox.sslcommerz.com", "http://sandbox.sslcommerz.com");
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Insecure redirect was accepted.");
+    handler.Body = ok.Replace("https://sandbox.sslcommerz.com", "https://user@sandbox.sslcommerz.com");
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Redirect userinfo was accepted.");
+    handler.Body = ok.Replace("\"status\":\"SUCCESS\"", "\"status\":\"SUCCESS\",\"status\":\"SUCCESS\"");
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Duplicate JSON property was accepted.");
+    handler.Body = "invalid json";
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Malformed response was accepted.");
+    handler.Body = new string('x', 65537);
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Oversized response was accepted.");
+    handler.Body = ok; handler.StatusCode = System.Net.HttpStatusCode.Redirect;
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "HTTP redirect was accepted.");
+    var calls = handler.Calls;
+    Require((await client.CreateAsync("synthetic-store", "synthetic-secret", new Uri("http://localhost/"), snapshot, "SYNTHETIC-TXN")).Outcome == SandboxSessionOutcome.RejectedInput && handler.Calls == calls, "Unsafe callback origin was accepted.");
+    Require((await client.CreateAsync("synthetic-store", "synthetic-secret", origin, new SandboxPriceSnapshot { AmountPaisa = 999 }, "SYNTHETIC-TXN")).Outcome == SandboxSessionOutcome.RejectedInput && handler.Calls == calls, "Out-of-range amount was sent.");
+}
 static Task FaqUnknownReturnsEmpty()
 {
     var result = new FaqController().Index("no-such-local-answer-834752") as ViewResult;
@@ -412,6 +756,24 @@ static BookingsController Bookings(ApplicationDbContext db, string id, string ro
         TempData = new TempDataDictionary(context, new MemoryTempDataProvider())
     };
 }
+static async Task BookingRequiresEligibleTutor()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        (await db.Users.SingleAsync(x => x.Id == "student-b")).EmailConfirmed = true;
+        db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor", IsDiscoverable = true });
+        await db.SaveChangesAsync();
+        var input = new BookingInput { TutorUserId = "student-b", StartUtc = DateTime.UtcNow.AddDays(2).ToString("yyyy-MM-dd'T'HH:mm", System.Globalization.CultureInfo.InvariantCulture), DurationMinutes = 60 };
+        Require(await Bookings(db, "student-a", AppRoles.Student).RequestSession(input) is NotFoundResult, "Tutor without current role accepted a booking.");
+        db.Roles.Add(new IdentityRole { Id = "booking-tutor-role", Name = AppRoles.Tutor, NormalizedName = "TUTOR" });
+        db.UserRoles.Add(new IdentityUserRole<string> { UserId = "student-b", RoleId = "booking-tutor-role" }); await db.SaveChangesAsync();
+        Require(await Bookings(db, "student-a", AppRoles.Student).RequestSession(input) is RedirectToActionResult, "Eligible tutor could not receive a request.");
+        await db.UserRoles.Where(x => x.UserId == "student-b" && x.RoleId == "booking-tutor-role").ExecuteDeleteAsync();
+        Require(await Bookings(db, "student-a", AppRoles.Student).RequestSession(input) is NotFoundResult, "Removed tutor role accepted another booking.");
+        Require(await db.BookingRequests.CountAsync() == 1 && await db.UserNotifications.CountAsync() == 1, "Ineligible booking or notification was created.");
+    }
+}
 static async Task BookingOwnerAndState()
 {
     var (connection, db) = await Setup();
@@ -422,10 +784,10 @@ static async Task BookingOwnerAndState()
         await db.SaveChangesAsync();
         var record = new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 7200, DurationMinutes = 60 };
         db.BookingRequests.Add(record); await db.SaveChangesAsync();
-        await Bookings(db, "student-c", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted);
+        await Bookings(db, "student-c", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted, record.StartUnixSeconds, record.DurationMinutes);
         Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Pending, "Another tutor changed the request.");
-        Require(await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Cancelled) is BadRequestResult, "Invalid decision was accepted.");
-        await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted);
+        Require(await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Cancelled, record.StartUnixSeconds, record.DurationMinutes) is BadRequestResult, "Invalid decision was accepted.");
+        await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted, record.StartUnixSeconds, record.DurationMinutes);
         Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Accepted, "Tutor acceptance did not persist.");
         Require(await db.UserNotifications.CountAsync(x => x.RecipientUserId == "student-a" && x.Target == NotificationTarget.StudentBookings) == 1, "Student booking notice missing.");
         Require(await Bookings(db, "student-c", AppRoles.Student).Cancel(record.Id) is NotFoundResult, "Another student cancelled the request.");
@@ -443,7 +805,7 @@ static async Task BookingRejectsOverlap()
         db.BookingRequests.Add(new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = start, DurationMinutes = 60, Status = BookingStatus.Accepted });
         var pending = new BookingRequest { StudentUserId = "student-c", TutorUserId = "student-b", StartUnixSeconds = start + 1800, DurationMinutes = 60 };
         db.BookingRequests.Add(pending); await db.SaveChangesAsync();
-        await Bookings(db, "student-b", AppRoles.Tutor).Respond(pending.Id, BookingStatus.Accepted);
+        await Bookings(db, "student-b", AppRoles.Tutor).Respond(pending.Id, BookingStatus.Accepted, pending.StartUnixSeconds, pending.DurationMinutes);
         Require((await db.BookingRequests.AsNoTracking().SingleAsync(x => x.Id == pending.Id)).Status == BookingStatus.Pending, "Overlapping request was accepted.");
     }
 }
@@ -456,10 +818,17 @@ static async Task BookingRescheduleResetsStatus()
         var booking = new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 7200, DurationMinutes = 60, Status = BookingStatus.Accepted };
         db.BookingRequests.Add(booking); await db.SaveChangesAsync();
         var future = DateTime.UtcNow.AddDays(3).ToString("yyyy-MM-dd'T'HH:mm", System.Globalization.CultureInfo.InvariantCulture);
-        var result = await Bookings(db, "student-a", AppRoles.Student).Reschedule(new RescheduleInput { Id = booking.Id, StartUtc = future, DurationMinutes = 45 });
+        var result = await Bookings(db, "student-a", AppRoles.Student).Reschedule(new RescheduleInput { Id = booking.Id, ExpectedStartUnixSeconds = booking.StartUnixSeconds, ExpectedDurationMinutes = booking.DurationMinutes, ExpectedStatus = booking.Status, StartUtc = future, DurationMinutes = 45 });
         Require(result is RedirectToActionResult, "Reschedule did not redirect.");
         var updated = await db.BookingRequests.AsNoTracking().SingleAsync();
         Require(updated.Status == BookingStatus.Pending && updated.DurationMinutes == 45, "Reschedule did not return request to pending.");
+        await Bookings(db, "student-b", AppRoles.Tutor).Respond(booking.Id, BookingStatus.Accepted, booking.StartUnixSeconds, booking.DurationMinutes);
+        Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Pending, "Tutor accepted a different rescheduled time.");
+        await Bookings(db, "student-b", AppRoles.Tutor).Respond(booking.Id, BookingStatus.Accepted, updated.StartUnixSeconds, updated.DurationMinutes);
+        Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Accepted, "Tutor could not accept the current time.");
+        await Bookings(db, "student-a", AppRoles.Student).Reschedule(new RescheduleInput { Id = booking.Id, ExpectedStartUnixSeconds = updated.StartUnixSeconds, ExpectedDurationMinutes = updated.DurationMinutes, ExpectedStatus = BookingStatus.Pending, StartUtc = future, DurationMinutes = 30 });
+        var afterStaleEdit = await db.BookingRequests.AsNoTracking().SingleAsync();
+        Require(afterStaleEdit.Status == BookingStatus.Accepted && afterStaleEdit.DurationMinutes == 45, "Stale reschedule overwrote the accepted request.");
     }
 }
 static TutorsController Tutors(ApplicationDbContext db, string id)
@@ -522,6 +891,9 @@ static async Task ExperiencesRespectPrivacy()
     var (connection, db) = await Setup();
     await using (connection) await using (db)
     {
+        (await db.Users.SingleAsync(x => x.Id == "student-b")).EmailConfirmed = true;
+        db.Roles.Add(new IdentityRole { Id = "fictional-experience-role", Name = AppRoles.Alumni, NormalizedName = "ALUMNI" });
+        db.UserRoles.Add(new IdentityUserRole<string> { UserId = "student-b", RoleId = "fictional-experience-role" });
         var profile = new AlumniProfile { UserId = "student-b", DisplayName = "Fictional alumni", IsDiscoverable = false };
         db.AlumniProfiles.Add(profile); await db.SaveChangesAsync();
         Require(await Experiences(db, "student-b").Create(new ExperienceInput { Title = "Fictional story", Body = "Synthetic text." }) is RedirectToActionResult, "Experience was not saved.");
@@ -532,6 +904,15 @@ static async Task ExperiencesRespectPrivacy()
         profile.IsDiscoverable = true; await db.SaveChangesAsync();
         var shown = await Experiences(db, "student-a").Index() as ViewResult;
         Require(shown?.Model is IReadOnlyList<AlumniExperience> visible && visible.Count == 1, "A discoverable author's post was not shown.");
+        Require(await Experiences(db, "student-b").Delete(post.Id, post.UpdatedAtUtc, false) is BadRequestResult, "Post deletion did not require confirmation.");
+        Require(await Experiences(db, "student-a").Delete(post.Id, post.UpdatedAtUtc, true) is NotFoundResult, "Another user could delete the post.");
+        Require(await Experiences(db, "student-b").Edit(new ExperienceInput { Id = post.Id, Title = "Updated fictional story", Body = "Updated synthetic text", ExpectedUpdatedAtUtc = post.UpdatedAtUtc }) is RedirectToActionResult, "Owner could not edit the post.");
+        Require(await Experiences(db, "student-b").Edit(new ExperienceInput { Id = post.Id, Title = "Stale", Body = "Stale", ExpectedUpdatedAtUtc = post.UpdatedAtUtc }) is ViewResult, "Stale post edit was not rejected.");
+        await Experiences(db, "student-b").Delete(post.Id, post.UpdatedAtUtc, true);
+        var current = await db.AlumniExperiences.AsNoTracking().SingleAsync();
+        Require(current.Title == "Updated fictional story", "Stale post edit or deletion succeeded.");
+        Require(await Experiences(db, "student-b").Delete(post.Id, current.UpdatedAtUtc, true) is RedirectToActionResult, "Owner could not delete current post.");
+        Require(!await db.AlumniExperiences.AsNoTracking().AnyAsync(), "Post deletion failed.");
     }
 }
 static async Task AlumniVerificationIsAudited()
@@ -565,6 +946,28 @@ static DocumentsController Documents(ApplicationDbContext db, string id)
     var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
     return new DocumentsController(db) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
 }
+static async Task DocumentPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        for (var i = 0; i < 205; i++) db.DocumentRecords.Add(new DocumentRecord { UserId = "student-a", Label = $"Fictional {i}", Kind = "Fictional" });
+        db.DocumentRecords.Add(new DocumentRecord { UserId = "student-b", Label = "Other person's fictional record", Kind = "Fictional" });
+        await db.SaveChangesAsync();
+        var owner = Documents(db, "student-a");
+        var first = (await owner.Index() as ViewResult)?.Model as DocumentPage;
+        Require(first is not null && first.Records.Count == 200 && first.NextBeforeId.HasValue && first.Records.All(x => x.UserId == "student-a"), "Latest document page was incorrect or leaked records.");
+        var cursor = first!.NextBeforeId!.Value;
+        var ids = first.Records.Select(x => x.Id).ToHashSet();
+        db.DocumentRecords.Add(new DocumentRecord { UserId = "student-a", Label = "New fictional record", Kind = "Fictional" });
+        await db.SaveChangesAsync();
+        var older = (await owner.Index(cursor) as ViewResult)?.Model as DocumentPage;
+        Require(older is not null && older.Records.Count == 5 && !older.NextBeforeId.HasValue && older.Records.All(x => x.UserId == "student-a" && x.Id < cursor && !ids.Contains(x.Id)), "Older document page was incorrect.");
+        var other = (await Documents(db, "student-b").Index(cursor) as ViewResult)?.Model as DocumentPage;
+        Require(other is not null && other.Records.All(x => x.UserId == "student-b"), "Another owner could read these records with a cursor.");
+        Require(await owner.Index(0) is BadRequestResult, "Invalid document cursor was accepted.");
+    }
+}
 static async Task DocumentMetadataOwnership()
 {
     var (connection, db) = await Setup();
@@ -582,6 +985,12 @@ static async Task DocumentMetadataOwnership()
         await owner.Update(new DocumentInput { Id = record.Id, ExpectedRevision = 1, Label = "Stale label", Kind = "Sample", Status = DocumentRecordStatus.Submitted });
         var current = await db.DocumentRecords.AsNoTracking().SingleAsync();
         Require(current.Label == "Updated label" && current.Revision == 2 && current.Status == DocumentRecordStatus.Ready, "Stale edit overwrote the current record.");
+        Require(await owner.Delete(record.Id, 2, false) is BadRequestResult, "Deletion did not require confirmation.");
+        Require(await Documents(db, "student-b").Delete(record.Id, 2, true) is NotFoundResult, "Another student could delete metadata.");
+        Require(await owner.Delete(record.Id, 1, true) is RedirectToActionResult, "Stale deletion did not redirect.");
+        Require(await db.DocumentRecords.AsNoTracking().AnyAsync(x => x.Id == record.Id), "Stale or unauthorized deletion removed metadata.");
+        Require(await owner.Delete(record.Id, 2, true) is RedirectToActionResult, "Owner could not delete current metadata.");
+        Require(!await db.DocumentRecords.AsNoTracking().AnyAsync(x => x.Id == record.Id), "Confirmed deletion did not remove metadata.");
     }
 }
 static NotificationsController Notifications(ApplicationDbContext db, string id)
@@ -597,10 +1006,38 @@ static async Task NotificationsArePrivate()
         var notice = new UserNotification { RecipientUserId = "student-b", Message = "Synthetic notice", Target = NotificationTarget.StudentConnections };
         db.UserNotifications.Add(notice); await db.SaveChangesAsync();
         var otherView = await Notifications(db, "student-a").Index() as ViewResult;
-        Require(otherView?.Model is IReadOnlyList<UserNotification> list && list.Count == 0, "Another user's notices were visible.");
+        Require(otherView?.Model is NotificationPage page && page.Items.Count == 0, "Another user's notices were visible.");
         Require(await Notifications(db, "student-a").MarkRead(notice.Id) is NotFoundResult, "Another user marked the notice read.");
+        Require(await Notifications(db, "student-a").Delete(notice.Id, true) is NotFoundResult, "Another user deleted the notice.");
+        Require(await Notifications(db, "student-b").Delete(notice.Id, false) is BadRequestResult, "Deletion did not require confirmation.");
         Require(await Notifications(db, "student-b").MarkRead(notice.Id) is RedirectToActionResult, "Owner could not mark notice read.");
         Require((await db.UserNotifications.AsNoTracking().SingleAsync()).IsRead, "Read status was not stored.");
+        Require(await Notifications(db, "student-b").Delete(notice.Id, true) is RedirectToActionResult, "Owner could not delete notice.");
+        Require(!await db.UserNotifications.AsNoTracking().AnyAsync(), "Deleted notice still exists.");
+    }
+}
+static async Task NotificationPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        for (var i = 0; i < 205; i++)
+            db.UserNotifications.Add(new UserNotification { RecipientUserId = "student-a", Message = $"Fictional notice {i}", Target = NotificationTarget.StudentBookings });
+        db.UserNotifications.Add(new UserNotification { RecipientUserId = "student-b", Message = "Other fictional notice", Target = NotificationTarget.StudentBookings });
+        await db.SaveChangesAsync();
+        var controller = Notifications(db, "student-a");
+        var latest = (await controller.Index() as ViewResult)?.Model as NotificationPage;
+        Require(latest is not null && latest.Items.Count == 200 && latest.NextBeforeId.HasValue, "Latest notice page is incorrect.");
+        var cursor = latest!.NextBeforeId!.Value;
+        var latestIds = latest.Items.Select(x => x.Id).ToHashSet();
+        db.UserNotifications.Add(new UserNotification { RecipientUserId = "student-a", Message = "New fictional notice", Target = NotificationTarget.StudentBookings });
+        await db.SaveChangesAsync();
+        var older = (await controller.Index(cursor) as ViewResult)?.Model as NotificationPage;
+        Require(older is not null && older.Items.Count == 5 && !older.NextBeforeId.HasValue && older.BeforeId == cursor, "Older notice page is incorrect.");
+        Require(older!.Items.All(x => x.RecipientUserId == "student-a" && x.Id < cursor && !latestIds.Contains(x.Id)), "Notice pagination leaked another owner or overlapped.");
+        Require(await controller.Index(0) is BadRequestResult, "Invalid cursor was accepted.");
+        var other = (await Notifications(db, "student-b").Index(cursor) as ViewResult)?.Model as NotificationPage;
+        Require(other is not null && other.Items.All(x => x.RecipientUserId == "student-b"), "Cursor exposed another user's notices.");
     }
 }
 static MessagesController Messages(ApplicationDbContext db, string id, string role)
@@ -651,10 +1088,90 @@ static async Task ConversationPagination()
         var older = (await controller.Thread(link.Id, cursor) as ViewResult)?.Model as ConversationPage;
         Require(older is not null && older.IsOlderPage && older.Messages.Count == 5 && !older.OlderBeforeId.HasValue, "Older page is incomplete.");
         Require(older!.Messages.All(x => !latestIds.Contains(x.Id) && x.Id < cursor), "Message pages overlap or cursor was ignored.");
+        var export = await controller.Download(link.Id) as FileContentResult;
+        var exportText = export is null ? "" : System.Text.Encoding.UTF8.GetString(export.FileContents);
+        Require(exportText.Contains("Fictional 204\n") && exportText.Contains("New fictional message\n") && !exportText.Contains("Fictional 0\n"), "Export was not limited to the latest messages.");
         Require(await Messages(db, "outsider", AppRoles.Student).Thread(link.Id, cursor) is NotFoundResult, "Outsider could read older messages.");
         Require(await controller.Thread(link.Id, 0) is BadRequestResult, "Invalid cursor was accepted.");
         await db.ConnectRequests.Where(x => x.Id == link.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, ConnectStatus.Cancelled));
         Require(await controller.Thread(link.Id, cursor) is NotFoundResult, "Disconnected history remained readable.");
+    }
+}
+static async Task ConversationDeletion()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.Users.Add(new ApplicationUser { Id = "student-c", UserName = "c@example.invalid" });
+        db.AlumniProfiles.Add(new AlumniProfile { UserId = "student-b", DisplayName = "Fictional alumni", IsDiscoverable = true });
+        await db.SaveChangesAsync();
+        var link = new ConnectRequest { StudentUserId = "student-a", AlumniUserId = "student-b", Status = ConnectStatus.Accepted };
+        db.ConnectRequests.Add(link); await db.SaveChangesAsync();
+        var first = new ConnectionMessage { ConnectRequestId = link.Id, SenderUserId = "student-a", Body = "Fictional message" };
+        var second = new ConnectionMessage { ConnectRequestId = link.Id, SenderUserId = "student-a", Body = "Another fictional message" };
+        db.ConnectionMessages.AddRange(first, second); await db.SaveChangesAsync();
+        var student = Messages(db, "student-a", AppRoles.Student);
+        var exported = await student.Download(link.Id) as FileContentResult;
+        Require(exported is not null && exported.FileDownloadName == "fictional-connection-messages.txt" && System.Text.Encoding.UTF8.GetString(exported.FileContents).Contains("Fictional message"), "Sender could not export the conversation.");
+        Require(await Messages(db, "student-b", AppRoles.Alumni).Download(link.Id) is FileContentResult, "Other participant could not export the conversation.");
+        Require(await Messages(db, "student-c", AppRoles.Student).Download(link.Id) is NotFoundResult, "Outsider exported the conversation.");
+        Require(await student.Delete(link.Id, first.Id, false) is BadRequestResult, "Deletion without confirmation was accepted.");
+        Require(await Messages(db, "student-b", AppRoles.Alumni).Delete(link.Id, first.Id, true) is NotFoundResult, "Recipient deleted another sender's message.");
+        Require(await Messages(db, "student-c", AppRoles.Student).Delete(link.Id, first.Id, true) is NotFoundResult, "Outsider deleted a message.");
+        Require(await student.Delete(link.Id + 1, first.Id, true) is NotFoundResult, "Wrong connection deleted a message.");
+        Require(await student.Delete(link.Id, first.Id, true, 100) is RedirectToActionResult, "Sender could not delete message.");
+        Require(!await db.ConnectionMessages.AsNoTracking().AnyAsync(x => x.Id == first.Id), "Message remained after deletion.");
+        await db.ConnectRequests.Where(x => x.Id == link.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, ConnectStatus.Cancelled));
+        Require(await student.Delete(link.Id, second.Id, true) is NotFoundResult, "Disconnected message was deleted.");
+        Require(await student.Download(link.Id) is NotFoundResult, "Disconnected conversation was exported.");
+        Require(await db.ConnectionMessages.AsNoTracking().AnyAsync(x => x.Id == second.Id), "Disconnected message did not remain retained.");
+    }
+}
+static async Task RetainedMessagesArePrivate()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.Users.Add(new ApplicationUser { Id = "student-c", UserName = "c@example.invalid" });
+        db.AlumniProfiles.Add(new AlumniProfile { UserId = "student-b", DisplayName = "Fictional alumni", IsDiscoverable = false });
+        await db.SaveChangesAsync();
+        var closed = new ConnectRequest { StudentUserId = "student-a", AlumniUserId = "student-b", Status = ConnectStatus.Cancelled };
+        var active = new ConnectRequest { StudentUserId = "student-a", AlumniUserId = "student-b", Status = ConnectStatus.Accepted };
+        db.ConnectRequests.AddRange(closed, active); await db.SaveChangesAsync();
+        for (var i = 0; i < 102; i++) db.ConnectionMessages.Add(new ConnectionMessage { ConnectRequestId = closed.Id, SenderUserId = "student-a", Body = $"Fictional retained {i}" });
+        var other = new ConnectionMessage { ConnectRequestId = closed.Id, SenderUserId = "student-b", Body = "Other participant's fictional text" };
+        var activeMessage = new ConnectionMessage { ConnectRequestId = active.Id, SenderUserId = "student-a", Body = "Active fictional message" };
+        db.ConnectionMessages.AddRange(other, activeMessage); await db.SaveChangesAsync();
+        static RetainedMessagesController AsUser(ApplicationDbContext database, string userId)
+        {
+            var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId)], "test")) };
+            return new RetainedMessagesController(database) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+        }
+        var owner = AsUser(db, "student-a");
+        var firstPage = (await owner.Index() as ViewResult)?.Model as RetainedMessagePage;
+        Require(firstPage is not null && firstPage.Messages.Count == 100 && firstPage.NextBeforeId.HasValue && firstPage.Messages.All(x => x.SenderUserId == "student-a" && x.ConnectRequestId == closed.Id), "Retained messages leaked or pagination failed.");
+        var older = (await owner.Index(firstPage!.NextBeforeId) as ViewResult)?.Model as RetainedMessagePage;
+        Require(older is not null && older.Messages.Count == 2 && !older.NextBeforeId.HasValue, "Older retained messages were not available.");
+        var download = await owner.Download() as FileContentResult;
+        var text = download is null ? "" : System.Text.Encoding.UTF8.GetString(download.FileContents);
+        Require(download is not null && download.FileDownloadName == "fictional-retained-sent-messages.txt" && text.Contains("Fictional retained 101\n") && !text.Contains("Fictional retained 1\n") && !text.Contains("Other participant's fictional text") && !text.Contains("Active fictional message"), "Retained export violated ownership, status or page bounds.");
+        var olderDownload = await owner.Download(firstPage.NextBeforeId) as FileContentResult;
+        var olderText = olderDownload is null ? "" : System.Text.Encoding.UTF8.GetString(olderDownload.FileContents);
+        Require(olderText.Contains("Fictional retained 0\n") && olderText.Contains("Fictional retained 1\n") && !olderText.Contains("Fictional retained 2\n"), "Retained export ignored the page cursor.");
+        var outsiderDownload = await AsUser(db, "student-c").Download() as FileContentResult;
+        Require(outsiderDownload is not null && System.Text.Encoding.UTF8.GetString(outsiderDownload.FileContents) == "Fictional retained sent messages — up to 100, newest first. User-authored content.\n\n", "Outsider downloaded another sender's messages.");
+        var otherDownload = await AsUser(db, "student-b").Download() as FileContentResult;
+        var otherText = otherDownload is null ? "" : System.Text.Encoding.UTF8.GetString(otherDownload.FileContents);
+        Require(otherText.Contains("Other participant's fictional text") && !otherText.Contains("Fictional retained 101\n"), "Other participant's export was not sender-scoped.");
+        Require(await owner.Download(0) is BadRequestResult, "Invalid download cursor was accepted.");
+        Require(await owner.Index(0) is BadRequestResult, "Invalid retained cursor was accepted.");
+        Require(await owner.Delete(other.Id, true) is NotFoundResult, "One participant deleted another sender's retained message.");
+        Require(await AsUser(db, "student-c").Delete(firstPage.Messages[0].Id, true) is NotFoundResult, "Outsider deleted retained message.");
+        Require(await owner.Delete(activeMessage.Id, true) is NotFoundResult, "Active conversation message was deleted through retained view.");
+        Require(await owner.Delete(firstPage.Messages[0].Id, false) is BadRequestResult, "Retained deletion lacked confirmation.");
+        Require(await owner.Delete(firstPage.Messages[0].Id, true) is RedirectToActionResult, "Owner could not delete their retained message.");
+        Require(!await db.ConnectionMessages.AsNoTracking().AnyAsync(x => x.Id == firstPage.Messages[0].Id), "Retained message remained after deletion.");
+        Require(Attribute.IsDefined(typeof(RetainedMessagesController), typeof(AuthorizeAttribute)) && Attribute.IsDefined(typeof(RetainedMessagesController).GetMethod("Delete")!, typeof(ValidateAntiForgeryTokenAttribute)), "Retained message authorization declarations are missing.");
     }
 }
 static Task SecurityAttributesDeclared()
@@ -666,11 +1183,11 @@ static Task SecurityAttributesDeclared()
     Require(Attribute.IsDefined(type.GetMethod("Profile", [typeof(StudentProfileInput)])!, typeof(ValidateAntiForgeryTokenAttribute)), "Profile POST has no antiforgery attribute.");
     var planning = typeof(PlanningController);
     Require(planning.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Planning controller has no Student role requirement.");
-    foreach (var name in new[] { "Create", "SetStatus" })
+    foreach (var name in new[] { "Create", "SetStatus", "Delete" })
         Require(Attribute.IsDefined(planning.GetMethod(name)!, typeof(ValidateAntiForgeryTokenAttribute)), $"Planning {name} has no antiforgery attribute.");
     var applications = typeof(ApplicationsController);
     Require(applications.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Applications controller has no Student role requirement.");
-    foreach (var name in new[] { "Create", "SetStatus" })
+    foreach (var name in new[] { "Create", "SetStatus", "UpdateDescription", "Delete" })
         Require(Attribute.IsDefined(applications.GetMethod(name)!, typeof(ValidateAntiForgeryTokenAttribute)), $"Applications {name} has no antiforgery attribute.");
     var experiences = typeof(ExperiencesController);
     foreach (var name in new[] { "Create", "Edit" })
@@ -679,22 +1196,29 @@ static Task SecurityAttributesDeclared()
         Require(method.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Alumni), $"Experience {name} has no Alumni role requirement.");
         Require(Attribute.IsDefined(method, typeof(ValidateAntiForgeryTokenAttribute)), $"Experience {name} has no antiforgery attribute.");
     }
+    var deleteExperience = experiences.GetMethod("Delete")!;
+    Require(deleteExperience.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Alumni), "Experience delete has no Alumni role requirement.");
+    Require(Attribute.IsDefined(deleteExperience, typeof(ValidateAntiForgeryTokenAttribute)), "Experience delete has no antiforgery attribute.");
     var documents = typeof(DocumentsController);
     Require(documents.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Documents controller has no Student role requirement.");
-    foreach (var name in new[] { "Create", "Update" })
+    foreach (var name in new[] { "Create", "Update", "Delete" })
         Require(Attribute.IsDefined(documents.GetMethod(name)!, typeof(ValidateAntiForgeryTokenAttribute)), $"Document {name} has no antiforgery attribute.");
     var notifications = typeof(NotificationsController);
     Require(Attribute.IsDefined(notifications, typeof(AuthorizeAttribute)), "Notifications have no authorization requirement.");
     Require(Attribute.IsDefined(notifications.GetMethod("MarkRead")!, typeof(ValidateAntiForgeryTokenAttribute)), "Notification read action has no antiforgery attribute.");
+    Require(Attribute.IsDefined(notifications.GetMethod("Delete")!, typeof(ValidateAntiForgeryTokenAttribute)), "Notification delete action has no antiforgery attribute.");
     var alumni = typeof(AlumniController);
     var messages = typeof(MessagesController);
     Require(messages.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student + "," + AppRoles.Alumni), "Messages have no participant-role requirement.");
     Require(Attribute.IsDefined(messages.GetMethod("Send")!, typeof(ValidateAntiForgeryTokenAttribute)), "Message send has no antiforgery attribute.");
+    Require(Attribute.IsDefined(messages.GetMethod("Delete")!, typeof(ValidateAntiForgeryTokenAttribute)), "Message delete has no antiforgery attribute.");
     Require(Attribute.IsDefined(alumni.GetMethod("Disconnect")!, typeof(ValidateAntiForgeryTokenAttribute)), "Disconnect has no antiforgery attribute.");
     var admin = typeof(AdminController);
     Require(admin.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Admin), "Admin controller is not Admin-only.");
     Require(Attribute.IsDefined(admin.GetMethod("GrantRole")!, typeof(ValidateAntiForgeryTokenAttribute)), "Role grant has no antiforgery attribute.");
+    Require(Attribute.IsDefined(admin.GetMethod("RemoveRole")!, typeof(ValidateAntiForgeryTokenAttribute)), "Role removal has no antiforgery attribute.");
     Require(Attribute.IsDefined(admin.GetMethod("SetAlumniVerification")!, typeof(ValidateAntiForgeryTokenAttribute)), "Alumni verification has no antiforgery attribute.");
+    Require(Attribute.IsDefined(admin.GetMethod("SetTutorRate")!, typeof(ValidateAntiForgeryTokenAttribute)), "Tutor rate decision has no antiforgery attribute.");
     foreach (var name in new[] { "RequestConnection", "Cancel" })
         Require(alumni.GetMethod(name)!.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), $"{name} has no Student role requirement.");
     foreach (var name in new[] { "Inbox", "Respond" })
@@ -1015,6 +1539,7 @@ static async Task SopReviewConsentAndRevision()
         var tutor = AsUser(db, "student-b", AppRoles.Tutor);
         Require(await outsider.Invite(draft.Id, "student-b") is NotFoundResult, "Outsider could invite a tutor to someone else's draft.");
         Require(await student.Invite(draft.Id, "student-b") is RedirectToActionResult, "Review invitation failed.");
+        Require(await student.Invite(draft.Id, "student-b") is RedirectToActionResult && await db.SopReviewRequests.AsNoTracking().CountAsync() == 1, "Duplicate invitation was not handled.");
         var review = await db.SopReviewRequests.AsNoTracking().SingleAsync();
         Require(await tutor.Review(review.Id) is NotFoundResult, "Pending request exposed the draft body.");
         Require(await outsider.Revoke(review.Id) is NotFoundResult, "Outsider could revoke the request.");
@@ -1043,4 +1568,43 @@ sealed class MemoryTempDataProvider : ITempDataProvider
 {
     public IDictionary<string, object> LoadTempData(HttpContext context) => new Dictionary<string, object>();
     public void SaveTempData(HttpContext context, IDictionary<string, object> values) { }
+}
+
+// A synthetic in-memory handler: no provider or network is contacted.
+sealed class SyntheticValidationHandler : HttpMessageHandler
+{
+    public string Body { get; set; } = "";
+    public System.Net.HttpStatusCode StatusCode { get; set; } = System.Net.HttpStatusCode.OK;
+    public string? LastHost { get; private set; }
+    public string? LastPath { get; private set; }
+    public int Calls { get; private set; }
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Calls++;
+        LastHost = request.RequestUri?.Host;
+        LastPath = request.RequestUri?.AbsolutePath;
+        return Task.FromResult(new HttpResponseMessage(StatusCode) { Content = new StringContent(Body) });
+    }
+}
+
+// Only synthetic response data and selected non-secret fields; no network calls.
+sealed class SyntheticSessionHandler : HttpMessageHandler
+{
+    public string Body { get; set; } = "";
+    public System.Net.HttpStatusCode StatusCode { get; set; } = System.Net.HttpStatusCode.OK;
+    public string? Host { get; private set; }
+    public string? Path { get; private set; }
+    public string? Method { get; private set; }
+    public string? Amount { get; private set; }
+    public string? Currency { get; private set; }
+    public string? Callback { get; private set; }
+    public int Calls { get; private set; }
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Calls++; Host = request.RequestUri?.Host; Path = request.RequestUri?.AbsolutePath; Method = request.Method.Method;
+        var encoded = await request.Content!.ReadAsStringAsync(cancellationToken);
+        var fields = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery("?" + encoded);
+        Amount = fields["total_amount"].ToString(); Currency = fields["currency"].ToString(); Callback = fields["ipn_url"].ToString();
+        return new HttpResponseMessage(StatusCode) { Content = new StringContent(Body) };
+    }
 }

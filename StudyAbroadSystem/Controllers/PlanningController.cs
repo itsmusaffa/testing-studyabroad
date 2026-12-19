@@ -9,6 +9,7 @@ namespace StudyAbroadSystem.Controllers;
 
 // Student access is enforced by the server; personal records are owner scoped.
 [Authorize(Roles = AppRoles.Student)]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public class PlanningController(ApplicationDbContext db) : Controller
 {
     private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
@@ -84,7 +85,7 @@ public class PlanningController(ApplicationDbContext db) : Controller
         if (input.Title.Length is 0 or > 150) ModelState.AddModelError(nameof(input.Title), "Enter a title of up to 150 characters.");
         if (input.Notes?.Length > 1000) ModelState.AddModelError(nameof(input.Notes), "Notes must be no more than 1,000 characters.");
         if (!input.Category.HasValue || !Enum.IsDefined(input.Category.Value)) ModelState.AddModelError(nameof(input.Category), "Choose a valid category.");
-        if (!input.ExpectedUpdatedAtUtc.HasValue) ModelState.AddModelError("", "The record version is missing. Reload the reminder before saving.");
+        if (!ValidVersion(input.ExpectedUpdatedAtUtc)) ModelState.AddModelError("", "The record version is invalid. Reload the reminder before saving.");
         if (!ModelState.IsValid) return View(input);
         var expected = input.ExpectedUpdatedAtUtc!.Value;
         var now = DateTimeOffset.UtcNow;
@@ -103,17 +104,34 @@ public class PlanningController(ApplicationDbContext db) : Controller
     }
 
     [HttpPost, ValidateAntiForgeryToken]
-    public async Task<IActionResult> SetStatus(int id, PlanningStatus status)
+    public async Task<IActionResult> SetStatus(int id, PlanningStatus status, DateTimeOffset? expectedUpdatedAtUtc)
     {
         var userId = CurrentUserId;
         if (userId is null) return Forbid();
-        if (!ModelState.IsValid || !Enum.IsDefined(status)) return BadRequest();
-        var entry = await db.PlanningEntries.SingleOrDefaultAsync(x => x.Id == id && x.UserId == userId);
-        if (entry is null) return NotFound();
-        entry.Status = status;
-        entry.UpdatedAtUtc = DateTimeOffset.UtcNow;
-        await db.SaveChangesAsync();
+        if (!ModelState.IsValid || id < 1 || !Enum.IsDefined(status) || !ValidVersion(expectedUpdatedAtUtc)) return BadRequest();
+        var expected = expectedUpdatedAtUtc!.Value;
+        var now = DateTimeOffset.UtcNow;
+        if (now <= expected) now = expected.AddTicks(1);
+        var changed = await db.PlanningEntries.Where(x => x.Id == id && x.UserId == userId && x.UpdatedAtUtc == expected)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, status).SetProperty(x => x.UpdatedAtUtc, now));
+        if (changed != 1) return await MissingOrStale(id, userId);
         TempData["Notice"] = "Your planning status was updated.";
         return RedirectToAction(nameof(Index));
     }
+    [HttpPost, ValidateAntiForgeryToken] public async Task<IActionResult> Delete(int id, DateTimeOffset? expectedUpdatedAtUtc, bool confirm)
+    {
+        var userId = CurrentUserId; if (userId is null) return Forbid();
+        if (!ModelState.IsValid || id < 1 || !ValidVersion(expectedUpdatedAtUtc) || !confirm) return BadRequest();
+        var deleted = await db.PlanningEntries.Where(x => x.Id == id && x.UserId == userId && x.UpdatedAtUtc == expectedUpdatedAtUtc!.Value).ExecuteDeleteAsync();
+        if (deleted != 1) return await MissingOrStale(id, userId);
+        TempData["Notice"] = "The reminder was deleted. Backups are not affected.";
+        return RedirectToAction(nameof(Index));
+    }
+    private async Task<IActionResult> MissingOrStale(int id, string userId)
+    {
+        if (!await db.PlanningEntries.AsNoTracking().AnyAsync(x => x.Id == id && x.UserId == userId)) return NotFound();
+        TempData["Notice"] = "This reminder changed elsewhere. Review the latest version before trying again.";
+        return RedirectToAction(nameof(Index));
+    }
+    private static bool ValidVersion(DateTimeOffset? value) => value.HasValue && value.Value < DateTimeOffset.MaxValue;
 }

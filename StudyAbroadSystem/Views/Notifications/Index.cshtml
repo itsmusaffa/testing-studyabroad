@@ -1,9 +1,14 @@
-@model IReadOnlyList<UserNotification>
+@model NotificationPage
 @{ ViewData["Title"] = "Notifications"; }
 <section class="page-heading"><div class="shell"><div class="eyebrow"><span></span> YOUR ACCOUNT</div><h1>Your <em>notifications.</em></h1><p>In-app notices only. Email and push notifications are not sent.</p></div></section>
 <section class="shell section">
-@if (Model.Count == 0) { <p class="empty">No notifications yet.</p> }
-@foreach (var item in Model)
+@if (TempData["Notice"] is string notice) { <p role="status">@notice</p> }
+<nav aria-label="Notification pages">
+    @if (Model.NextBeforeId.HasValue) { <a asp-action="Index" asp-route-beforeId="@Model.NextBeforeId">Older notifications</a> }
+    @if (Model.BeforeId.HasValue) { <a asp-action="Index">Latest notifications</a> }
+</nav>
+@if (Model.Items.Count == 0) { <p class="empty">No notifications on this page.</p> }
+@foreach (var item in Model.Items)
 {
     <article class="detail-row"><div><p><strong>@(item.IsRead ? "Read" : "Unread")</strong> · @item.Message</p>
     @if (item.Target == NotificationTarget.StudentBookings) { <a asp-controller="Bookings" asp-action="MyRequests">View session requests →</a> }
@@ -11,7 +16,12 @@
     else if (item.Target == NotificationTarget.StudentConnections) { <a asp-controller="Alumni" asp-action="Index">View connections →</a> }
     else if (item.Target == NotificationTarget.AlumniConnections) { <a asp-controller="Alumni" asp-action="Inbox">View alumni inbox →</a> }
     else if (item.Target == NotificationTarget.AlumniProfile) { <a asp-controller="Alumni" asp-action="Profile">View alumni profile →</a> }
-    @if (!item.IsRead) { <form asp-action="MarkRead" method="post"><input type="hidden" name="id" value="@item.Id" /><button class="button small" type="submit">Mark as read</button></form> }
+    @if (!item.IsRead) { <form asp-action="MarkRead" method="post"><input type="hidden" name="id" value="@item.Id" />@if (Model.BeforeId.HasValue) { <input type="hidden" name="beforeId" value="@Model.BeforeId" /> }<button class="button small" type="submit">Mark as read</button></form> }
+    <details><summary>Delete notification</summary><p>Deletion cannot be undone here and does not remove backups.</p>
+        <form asp-action="Delete" method="post"><input type="hidden" name="id" value="@item.Id" />@if (Model.BeforeId.HasValue) { <input type="hidden" name="beforeId" value="@Model.BeforeId" /> }
+            <label for="confirm-notice-@item.Id"><input id="confirm-notice-@item.Id" type="checkbox" name="confirm" value="true" required /> I want to delete this notification.</label><button class="button small" type="submit">Delete notification</button>
+        </form>
+    </details>
     </div></article>
 }
-<p class="muted">Showing up to 200 notices. Deletion is not available.</p></section>
+<p class="muted">Showing up to 200 notices per page.</p></section>

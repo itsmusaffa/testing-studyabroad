@@ -17,7 +17,8 @@ public class AlumniController(ApplicationDbContext db) : Controller
         var id = CurrentUserId;
         if (id is null) return Forbid();
         q = q?.Trim(); if (q?.Length > 100) q = q[..100];
-        var query = db.AlumniProfiles.AsNoTracking().Where(x => x.IsDiscoverable);
+        var query = db.AlumniProfiles.AsNoTracking().Where(x => x.IsDiscoverable && x.User.EmailConfirmed &&
+            db.UserRoles.Any(ur => ur.UserId == x.UserId && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Alumni)));
         if (!string.IsNullOrWhiteSpace(q)) query = query.Where(x => x.DisplayName.Contains(q));
         return View(new AlumniDirectoryPage
         {
@@ -51,14 +52,24 @@ public class AlumniController(ApplicationDbContext db) : Controller
     {
         var id = CurrentUserId; if (id is null) return Forbid();
         if (string.IsNullOrWhiteSpace(alumniUserId) || alumniUserId.Length > 450 || alumniUserId == id) return BadRequest();
-        if (!await db.AlumniProfiles.AnyAsync(x => x.UserId == alumniUserId && x.IsDiscoverable)) return NotFound();
-        var request = new ConnectRequest { StudentUserId = id, AlumniUserId = alumniUserId };
-        var notice = new UserNotification { RecipientUserId = alumniUserId, Target = NotificationTarget.AlumniConnections, Message = "A student requested an alumni connection." };
-        db.ConnectRequests.Add(request); db.UserNotifications.Add(notice);
-        try { await db.SaveChangesAsync(); TempData["Notice"] = "Your request was sent within this application."; }
-        catch (DbUpdateException ex) when (ex.InnerException is SqliteException { SqliteExtendedErrorCode: 2067 })
+        try
         {
-            db.Entry(request).State = EntityState.Detached; db.Entry(notice).State = EntityState.Detached;
+            var now = DateTimeOffset.UtcNow;
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            var inserted = await db.Database.ExecuteSqlInterpolatedAsync($@"INSERT INTO [ConnectRequests]
+                ([StudentUserId], [AlumniUserId], [Status], [CreatedAtUtc], [UpdatedAtUtc])
+                SELECT {id}, p.[UserId], {(int)ConnectStatus.Pending}, {now}, {now}
+                FROM [AlumniProfiles] AS p INNER JOIN [AspNetUsers] AS u ON u.[Id] = p.[UserId]
+                WHERE p.[UserId] = {alumniUserId} AND p.[IsDiscoverable] = 1 AND u.[EmailConfirmed] = 1
+                AND EXISTS (SELECT 1 FROM [AspNetUserRoles] AS ur INNER JOIN [AspNetRoles] AS r ON r.[Id] = ur.[RoleId]
+                            WHERE ur.[UserId] = p.[UserId] AND r.[Name] = {AppRoles.Alumni})");
+            if (inserted != 1) return NotFound();
+            db.UserNotifications.Add(new UserNotification { RecipientUserId = alumniUserId, Target = NotificationTarget.AlumniConnections, Message = "A student requested an alumni connection." });
+            await db.SaveChangesAsync(); await transaction.CommitAsync();
+            TempData["Notice"] = "Your request was sent within this application.";
+        }
+        catch (SqliteException ex) when (ex.SqliteExtendedErrorCode == 2067)
+        {
             if (!await db.ConnectRequests.AsNoTracking().AnyAsync(x => x.StudentUserId == id && x.AlumniUserId == alumniUserId && (x.Status == ConnectStatus.Pending || x.Status == ConnectStatus.Accepted))) throw;
             TempData["Notice"] = "A pending or accepted connection already exists.";
         }

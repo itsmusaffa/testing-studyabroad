@@ -43,3 +43,19 @@ For a *new* demo database, the current opt-in `--init-demo` path will use whatev
 - [ ] Constraints, uniqueness, relationships, deletion and rollback verified with actual SQLite.
 - [ ] Ownership, authorisation, privacy, retention and audit behaviour implemented and tested.
 - [ ] All in-scope domain entities, validation rules and seeding reviewed against agreed business rules.
+
+## Later schema proposal: fictional tutor rate decisions
+
+The current source also proposes `TutorRateDecisions`, an append-only ledger of administrator decisions for fictional sandbox planning, separate from tutor-entered profile rates. It has a restricted tutor-profile foreign key, an index and a range check; a null rate represents an explicit revocation. This is an unverified source change, not an applied migration or evidence that a real-world price is approved. The current administration page reads this new table, so an existing database without it is incompatible. Do not initialize, reset, migrate, or otherwise alter such a database without the separate reviewed plan, verified backup and approval described above. No migration has been generated or run. Payment initiation, price snapshotting, provider integration and callback validation are not implemented by this ledger.
+
+## Later schema proposal: inert sandbox price snapshots
+
+The current source proposes an additional `SandboxPriceSnapshots` table with restricted booking and rate-decision foreign keys, a unique opaque key, and bounded amount/rate/duration fields. This is only an inert record of server-derived fictional planning values, not a payment, entitlement, reservation or migration. Existing databases will not acquire this table via `EnsureCreated`; do not modify, reset or migrate them without a separately approved reviewed plan and verified backup. Payment lifecycle, staleness, cancellation/refund, snapshot retention and idempotency rules must be designed and tested before this table can support a payment flow.
+
+## Later schema proposal: inert sandbox payment intents
+
+Source now proposes `SandboxPaymentIntents`, with restricted booking/snapshot foreign keys and unique booking and transaction-ID indexes. No migration or existing database operation has been performed. The present conservative one-intent-per-booking rule has no release/retry mechanism and does not handle provider outcomes, callbacks, refunds or reconciliation; it is an unfinished design, not a payment system. Existing databases must not be modified without the separately approved reviewed migration plan and verified backup.
+
+## Later schema proposal: sandbox validation evidence
+
+Source proposes `SandboxValidationEvidence`, with unique intent and validation-ID indexes and a restricted intent foreign key. It is held only for reconciliation and is not a payment status, entitlement or settlement record. No migration or existing database operation has occurred. Existing databases must not be changed without the separately approved reviewed migration plan and verified backup; evidence retention, provider replay, cancellation/refund and reconciliation policies still require design and testing.

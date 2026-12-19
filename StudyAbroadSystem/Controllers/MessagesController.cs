@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -30,7 +31,39 @@ public class MessagesController(ApplicationDbContext db) : Controller
         if (hasOlder) messages.RemoveAt(200);
         messages.Reverse();
         return View(new ConversationPage { ConnectionId = id, CurrentUserId = userId, Messages = messages,
-            OlderBeforeId = hasOlder ? messages[0].Id : null, IsOlderPage = beforeId.HasValue });
+            OlderBeforeId = hasOlder ? messages[0].Id : null, CurrentBeforeId = beforeId, IsOlderPage = beforeId.HasValue });
+    }
+    [HttpGet] public async Task<IActionResult> Download(int id)
+    {
+        var userId = CurrentUserId; if (userId is null) return Forbid();
+        if (!ModelState.IsValid || id < 1) return BadRequest();
+        var student = User.IsInRole(AppRoles.Student); var alumni = User.IsInRole(AppRoles.Alumni);
+        var permitted = await db.ConnectRequests.AsNoTracking().AnyAsync(x => x.Id == id && x.Status == ConnectStatus.Accepted &&
+            ((student && x.StudentUserId == userId) || (alumni && x.AlumniUserId == userId)));
+        if (!permitted) return NotFound();
+        // The message query repeats the authorization predicates. Downloads are bounded;
+        // previously downloaded copies are outside the application's control.
+        var messages = await db.ConnectionMessages.AsNoTracking().Where(x => x.ConnectRequestId == id && x.Connection.Status == ConnectStatus.Accepted &&
+            ((student && x.Connection.StudentUserId == userId) || (alumni && x.Connection.AlumniUserId == userId)))
+            .OrderByDescending(x => x.Id).Take(200).Select(x => new { x.SenderUserId, x.Body }).ToListAsync();
+        messages.Reverse();
+        var text = new StringBuilder("Fictional connection messages — latest 200 at most. User-authored content.\n\n");
+        foreach (var message in messages)
+            text.Append(message.SenderUserId == userId ? "You:\n" : "Other participant:\n").Append(message.Body).Append("\n\n");
+        return File(Encoding.UTF8.GetBytes(text.ToString()), "text/plain; charset=utf-8", "fictional-connection-messages.txt");
+    }
+    [HttpPost, ValidateAntiForgeryToken] public async Task<IActionResult> Delete(int connectionId, long messageId, bool confirm, long? beforeId = null)
+    {
+        var userId = CurrentUserId; if (userId is null) return Forbid();
+        if (!ModelState.IsValid || connectionId < 1 || messageId < 1 || !confirm || (beforeId.HasValue && beforeId.Value < 1)) return BadRequest();
+        var student = User.IsInRole(AppRoles.Student); var alumni = User.IsInRole(AppRoles.Alumni);
+        // Sender, connection, participant and current accepted state are checked in the DELETE.
+        var deleted = await db.ConnectionMessages.Where(x => x.Id == messageId && x.ConnectRequestId == connectionId && x.SenderUserId == userId &&
+            x.Connection.Status == ConnectStatus.Accepted && ((student && x.Connection.StudentUserId == userId) || (alumni && x.Connection.AlumniUserId == userId)))
+            .ExecuteDeleteAsync();
+        if (deleted != 1) return NotFound();
+        TempData["Notice"] = "Your message was removed from this conversation for both participants. Copies, notifications and backups are not removed.";
+        return RedirectToAction(nameof(Thread), new { id = connectionId, beforeId });
     }
     [HttpPost, ValidateAntiForgeryToken] public async Task<IActionResult> Send(MessageInput input)
     {

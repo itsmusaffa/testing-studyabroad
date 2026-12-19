@@ -8,11 +8,14 @@ using StudyAbroadSystem.ViewModels;
 namespace StudyAbroadSystem.Controllers;
 
 [Authorize]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public class ExperiencesController(ApplicationDbContext db) : Controller
 {
     private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
     [HttpGet] public async Task<IActionResult> Index() => View(await db.AlumniExperiences.AsNoTracking()
-        .Where(x => x.Author.IsDiscoverable).Include(x => x.Author).OrderByDescending(x => x.Id).Take(100).ToListAsync());
+        .Where(x => x.Author.IsDiscoverable && x.Author.User.EmailConfirmed &&
+            db.UserRoles.Any(ur => ur.UserId == x.AuthorUserId && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Alumni)))
+        .Include(x => x.Author).OrderByDescending(x => x.Id).Take(100).ToListAsync());
     [HttpGet, Authorize(Roles = AppRoles.Alumni)] public async Task<IActionResult> Create()
     {
         var id = CurrentUserId; if (id is null) return Forbid();
@@ -40,18 +43,42 @@ public class ExperiencesController(ApplicationDbContext db) : Controller
         var userId = CurrentUserId; if (userId is null) return Forbid();
         var post = await db.AlumniExperiences.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.AuthorUserId == userId);
         if (post is null) return NotFound();
-        return View("Form", new ExperienceInput { Id = post.Id, Title = post.Title, Body = post.Body });
+        return View("Form", new ExperienceInput { Id = post.Id, Title = post.Title, Body = post.Body, ExpectedUpdatedAtUtc = post.UpdatedAtUtc });
     }
     [HttpPost, Authorize(Roles = AppRoles.Alumni), ValidateAntiForgeryToken] public async Task<IActionResult> Edit(ExperienceInput input)
     {
         var id = CurrentUserId; if (id is null) return Forbid();
-        var post = await db.AlumniExperiences.SingleOrDefaultAsync(x => x.Id == input.Id && x.AuthorUserId == id);
-        if (post is null) return NotFound();
+        if (!await db.AlumniExperiences.AsNoTracking().AnyAsync(x => x.Id == input.Id && x.AuthorUserId == id)) return NotFound();
         Validate(input);
+        if (!ValidVersion(input.ExpectedUpdatedAtUtc)) ModelState.AddModelError("", "The post version is invalid. Reopen the post before saving.");
         if (!ModelState.IsValid) return View("Form", input);
-        post.Title = input.Title; post.Body = input.Body; post.UpdatedAtUtc = DateTimeOffset.UtcNow;
-        await db.SaveChangesAsync(); TempData["Notice"] = "Your experience was updated."; return RedirectToAction(nameof(MyPosts));
+        var expected = input.ExpectedUpdatedAtUtc!.Value;
+        var now = DateTimeOffset.UtcNow; if (now <= expected) now = expected.AddTicks(1);
+        var changed = await db.AlumniExperiences.Where(x => x.Id == input.Id && x.AuthorUserId == id && x.UpdatedAtUtc == expected)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Title, input.Title).SetProperty(x => x.Body, input.Body).SetProperty(x => x.UpdatedAtUtc, now));
+        if (changed != 1)
+        {
+            if (!await db.AlumniExperiences.AsNoTracking().AnyAsync(x => x.Id == input.Id && x.AuthorUserId == id)) return NotFound();
+            ModelState.AddModelError("", "This post changed elsewhere. Copy any unsaved text, then reopen it before saving.");
+            return View("Form", input);
+        }
+        TempData["Notice"] = "Your experience was updated."; return RedirectToAction(nameof(MyPosts));
     }
+    [HttpPost, Authorize(Roles = AppRoles.Alumni), ValidateAntiForgeryToken] public async Task<IActionResult> Delete(int id, DateTimeOffset? expectedUpdatedAtUtc, bool confirm)
+    {
+        var userId = CurrentUserId; if (userId is null) return Forbid();
+        if (!ModelState.IsValid || id < 1 || !ValidVersion(expectedUpdatedAtUtc) || !confirm) return BadRequest();
+        var deleted = await db.AlumniExperiences.Where(x => x.Id == id && x.AuthorUserId == userId && x.UpdatedAtUtc == expectedUpdatedAtUtc!.Value).ExecuteDeleteAsync();
+        if (deleted != 1)
+        {
+            if (!await db.AlumniExperiences.AsNoTracking().AnyAsync(x => x.Id == id && x.AuthorUserId == userId)) return NotFound();
+            TempData["Notice"] = "The post changed elsewhere. Review the latest version before deleting it.";
+            return RedirectToAction(nameof(MyPosts));
+        }
+        TempData["Notice"] = "Your post was deleted. Backups and copies are not affected.";
+        return RedirectToAction(nameof(MyPosts));
+    }
+    private static bool ValidVersion(DateTimeOffset? value) => value.HasValue && value.Value < DateTimeOffset.MaxValue;
     private void Validate(ExperienceInput input)
     {
         input.Title = input.Title?.Trim() ?? ""; input.Body = input.Body?.Trim() ?? "";

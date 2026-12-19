@@ -1,0 +1,15 @@
+@model SandboxQuotePage
+@{ ViewData["Title"] = "Fictional sandbox estimate"; }
+<section class="page-heading"><div class="shell"><div class="eyebrow"><span></span> FICTIONAL SANDBOX</div><h1>Session <em>estimate.</em></h1><p>This is a non-binding fictional estimate, not a bill or payment. It may change if the request or administrator's rate changes.</p></div></section>
+<section class="shell section">
+    <p>Session #@Model.BookingId · @DateTimeOffset.FromUnixTimeSeconds(Model.StartUnixSeconds).ToString("yyyy-MM-dd HH:mm") UTC · @Model.DurationMinutes minutes</p>
+    @if (Model.HourlyRateBdt.HasValue && Model.TotalPaisa.HasValue)
+    {
+        <p>Current administrator-approved sandbox planning rate: BDT @Model.HourlyRateBdt.Value per hour.</p>
+        <p><strong>Estimated total: BDT @(Model.TotalPaisa.Value / 100).@((Model.TotalPaisa.Value % 100).ToString("D2"))</strong></p>
+        <p>Calculated proportionally by minutes, rounded half up to the nearest paisa.</p>
+    }
+    else { <p class="empty">No current eligible, administrator-approved sandbox rate is available for this tutor.</p> }
+    <p>No payment has been started or taken. This estimate is not a price guarantee and cannot be used to pay.</p>
+    <a asp-action="MyRequests">Back to your requests</a>
+</section>

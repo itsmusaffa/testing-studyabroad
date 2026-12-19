@@ -14,7 +14,8 @@ public class TutorsController(ApplicationDbContext db) : Controller
     [HttpGet] public async Task<IActionResult> Index(string? q)
     {
         q = q?.Trim(); if (q?.Length > 100) q = q[..100];
-        var profiles = db.TutorProfiles.AsNoTracking().Where(x => x.IsDiscoverable);
+        var profiles = db.TutorProfiles.AsNoTracking().Where(x => x.IsDiscoverable && x.User.EmailConfirmed &&
+            db.UserRoles.Any(ur => ur.UserId == x.UserId && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Tutor)));
         if (!string.IsNullOrWhiteSpace(q)) profiles = profiles.Where(x => x.DisplayName.Contains(q));
         return View(new TutorDirectoryPage { Query = q, Profiles = await profiles.OrderBy(x => x.DisplayName).Take(100).ToListAsync() });
     }

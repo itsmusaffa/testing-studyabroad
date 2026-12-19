@@ -23,6 +23,10 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<ConnectionMessage> ConnectionMessages => Set<ConnectionMessage>();
     public DbSet<AdminAuditEntry> AdminAuditEntries => Set<AdminAuditEntry>();
     public DbSet<TutorProfile> TutorProfiles => Set<TutorProfile>();
+    public DbSet<TutorRateDecision> TutorRateDecisions => Set<TutorRateDecision>();
+    public DbSet<SandboxPriceSnapshot> SandboxPriceSnapshots => Set<SandboxPriceSnapshot>();
+    public DbSet<SandboxPaymentIntent> SandboxPaymentIntents => Set<SandboxPaymentIntent>();
+    public DbSet<SandboxValidationEvidence> SandboxValidationEvidence => Set<SandboxValidationEvidence>();
     public DbSet<BookingRequest> BookingRequests => Set<BookingRequest>();
     public DbSet<UserNotification> UserNotifications => Set<UserNotification>();
     protected override void OnModelCreating(ModelBuilder builder)
@@ -157,6 +161,41 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
                 t.HasCheckConstraint("CK_TutorProfile_DisplayName", "length(trim([DisplayName])) BETWEEN 1 AND 100");
                 t.HasCheckConstraint("CK_TutorProfile_Rate", "[HourlyRateBdt] IS NULL OR [HourlyRateBdt] >= 0");
             });
+        });
+        builder.Entity<TutorRateDecision>(entity =>
+        {
+            entity.HasOne(x => x.Tutor).WithMany().HasForeignKey(x => x.TutorUserId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(x => new { x.TutorUserId, x.Id });
+            entity.ToTable(t => t.HasCheckConstraint("CK_TutorRateDecision_Rate", "[HourlyRateBdt] IS NULL OR [HourlyRateBdt] BETWEEN 1 AND 1000000"));
+        });
+        builder.Entity<SandboxPriceSnapshot>(entity =>
+        {
+            entity.HasIndex(x => x.SnapshotKey).IsUnique();
+            entity.HasIndex(x => new { x.BookingRequestId, x.Id });
+            entity.HasOne(x => x.Booking).WithMany().HasForeignKey(x => x.BookingRequestId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.RateDecision).WithMany().HasForeignKey(x => x.TutorRateDecisionId).OnDelete(DeleteBehavior.Restrict);
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_SandboxSnapshot_Key", "length([SnapshotKey]) = 32");
+                t.HasCheckConstraint("CK_SandboxSnapshot_Duration", "[DurationMinutes] BETWEEN 1 AND 1440");
+                t.HasCheckConstraint("CK_SandboxSnapshot_Rate", "[HourlyRateBdt] BETWEEN 1 AND 1000000");
+                t.HasCheckConstraint("CK_SandboxSnapshot_Amount", "[AmountPaisa] BETWEEN 1000 AND 50000000");
+            });
+        });
+        builder.Entity<SandboxPaymentIntent>(entity =>
+        {
+            entity.HasIndex(x => x.BookingRequestId).IsUnique();
+            entity.HasIndex(x => x.TransactionId).IsUnique();
+            entity.HasOne(x => x.Booking).WithMany().HasForeignKey(x => x.BookingRequestId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.Snapshot).WithMany().HasForeignKey(x => x.SandboxPriceSnapshotId).OnDelete(DeleteBehavior.Restrict);
+            entity.ToTable(t => t.HasCheckConstraint("CK_SandboxIntent_TransactionId", "length([TransactionId]) BETWEEN 1 AND 30"));
+        });
+        builder.Entity<SandboxValidationEvidence>(entity =>
+        {
+            entity.HasIndex(x => x.SandboxPaymentIntentId).IsUnique();
+            entity.HasIndex(x => x.ValidationId).IsUnique();
+            entity.HasOne(x => x.Intent).WithMany().HasForeignKey(x => x.SandboxPaymentIntentId).OnDelete(DeleteBehavior.Restrict);
+            entity.ToTable(t => t.HasCheckConstraint("CK_SandboxEvidence_ValidationId", "length([ValidationId]) BETWEEN 1 AND 50"));
         });
         builder.Entity<BookingRequest>(entity =>
         {

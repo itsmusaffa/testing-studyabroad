@@ -14,4 +14,6 @@ public class DocumentPage
 {
     public DocumentInput Input { get; init; } = new();
     public IReadOnlyList<DocumentRecord> Records { get; init; } = Array.Empty<DocumentRecord>();
+    public int? BeforeId { get; init; }
+    public int? NextBeforeId { get; init; }
 }
