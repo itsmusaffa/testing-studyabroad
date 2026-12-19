@@ -9,25 +9,31 @@ using StudyAbroadSystem.ViewModels;
 namespace StudyAbroadSystem.Controllers;
 
 [Authorize]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public class AlumniController(ApplicationDbContext db) : Controller
 {
     private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
-    [HttpGet] public async Task<IActionResult> Index(string? q)
+    [HttpGet] public async Task<IActionResult> Index(string? q, int? beforeId = null)
     {
         var id = CurrentUserId;
         if (id is null) return Forbid();
+        if (!ModelState.IsValid || (beforeId.HasValue && beforeId.Value < 1)) return BadRequest();
         q = q?.Trim(); if (q?.Length > 100) q = q[..100];
         var query = db.AlumniProfiles.AsNoTracking().Where(x => x.IsDiscoverable && x.User.EmailConfirmed &&
             db.UserRoles.Any(ur => ur.UserId == x.UserId && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Alumni)));
         if (!string.IsNullOrWhiteSpace(q)) query = query.Where(x => x.DisplayName.Contains(q));
-        return View(new AlumniDirectoryPage
+        var requests = new List<ConnectRequest>();
+        if (User.IsInRole(AppRoles.Student))
         {
-            Query = q,
-            Profiles = await query.OrderBy(x => x.DisplayName).Take(100).ToListAsync(),
-            MyRequests = User.IsInRole(AppRoles.Student)
-                ? await db.ConnectRequests.AsNoTracking().Where(x => x.StudentUserId == id).Include(x => x.Alumni).OrderByDescending(x => x.Id).Take(100).ToListAsync()
-                : Array.Empty<ConnectRequest>()
-        });
+            var requestQuery = db.ConnectRequests.AsNoTracking().Where(x => x.StudentUserId == id);
+            if (beforeId.HasValue) requestQuery = requestQuery.Where(x => x.Id < beforeId.Value);
+            requests = await requestQuery.Include(x => x.Alumni).OrderByDescending(x => x.Id).Take(101).ToListAsync();
+        }
+        var hasMore = requests.Count > 100;
+        if (hasMore) requests.RemoveAt(100);
+        return View(new AlumniDirectoryPage { Query = q,
+            Profiles = await query.OrderBy(x => x.DisplayName).Take(100).ToListAsync(), MyRequests = requests,
+            BeforeId = beforeId, NextBeforeId = hasMore ? requests[^1].Id : null });
     }
     [HttpGet, Authorize(Roles = AppRoles.Alumni)] public async Task<IActionResult> Profile()
     {
@@ -75,10 +81,16 @@ public class AlumniController(ApplicationDbContext db) : Controller
         }
         return RedirectToAction(nameof(Index));
     }
-    [HttpGet, Authorize(Roles = AppRoles.Alumni)] public async Task<IActionResult> Inbox()
+    [HttpGet, Authorize(Roles = AppRoles.Alumni)] public async Task<IActionResult> Inbox(int? beforeId = null)
     {
         var id = CurrentUserId; if (id is null) return Forbid();
-        return View(await db.ConnectRequests.AsNoTracking().Where(x => x.AlumniUserId == id).OrderByDescending(x => x.Id).Take(100).ToListAsync());
+        if (!ModelState.IsValid || (beforeId.HasValue && beforeId.Value < 1)) return BadRequest();
+        var query = db.ConnectRequests.AsNoTracking().Where(x => x.AlumniUserId == id);
+        if (beforeId.HasValue) query = query.Where(x => x.Id < beforeId.Value);
+        var requests = await query.OrderByDescending(x => x.Id).Take(101).ToListAsync();
+        var hasMore = requests.Count > 100;
+        if (hasMore) requests.RemoveAt(100);
+        return View(new AlumniInboxPage { Requests = requests, BeforeId = beforeId, NextBeforeId = hasMore ? requests[^1].Id : null });
     }
     [HttpPost, Authorize(Roles = AppRoles.Alumni), ValidateAntiForgeryToken] public async Task<IActionResult> Respond(int id, ConnectStatus decision)
     {

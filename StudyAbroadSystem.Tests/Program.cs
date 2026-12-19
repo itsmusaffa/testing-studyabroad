@@ -38,6 +38,7 @@ await Run("application tracker refuses stale and invalid status changes", Applic
 await Run("planning status and confirmed deletion reject stale or foreign records", PlanningMaintenance);
 await Run("application description and confirmed deletion reject stale or foreign records", ApplicationMaintenance);
 await Run("alumni connection is owner-scoped and state-checked", AlumniConnectionState);
+await Run("connection history pages stay scoped and permit old disconnects", AlumniConnectionPagination);
 await Run("hidden alumni profiles do not appear in the directory", HiddenAlumniAreNotDiscoverable);
 await Run("admin role grant is restricted and audited", AdminGrantIsAudited);
 await Run("role removal blocks active work, hides profiles and rotates security stamps", AdminRoleRemoval);
@@ -444,6 +445,36 @@ static AlumniController Alumni(ApplicationDbContext db, string id, string role)
         ControllerContext = new ControllerContext { HttpContext = context },
         TempData = new TempDataDictionary(context, new MemoryTempDataProvider())
     };
+}
+static async Task AlumniConnectionPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.Users.Add(new ApplicationUser { Id = "student-c", UserName = "c@example.invalid" });
+        db.AlumniProfiles.Add(new AlumniProfile { UserId = "student-b", DisplayName = "Fictional alumni" }); await db.SaveChangesAsync();
+        var active = new ConnectRequest { StudentUserId = "student-a", AlumniUserId = "student-b", Status = ConnectStatus.Accepted };
+        db.ConnectRequests.Add(active); await db.SaveChangesAsync();
+        for (var i = 0; i < 105; i++) db.ConnectRequests.Add(new ConnectRequest { StudentUserId = "student-a", AlumniUserId = "student-b", Status = ConnectStatus.Cancelled });
+        db.ConnectRequests.Add(new ConnectRequest { StudentUserId = "student-c", AlumniUserId = "student-b", Status = ConnectStatus.Cancelled });
+        await db.SaveChangesAsync();
+        var student = Alumni(db, "student-a", AppRoles.Student);
+        var first = (await student.Index("test") as ViewResult)?.Model as AlumniDirectoryPage;
+        Require(first is not null && first.MyRequests.Count == 100 && first.NextBeforeId.HasValue && first.Query == "test" && first.MyRequests.All(x => x.StudentUserId == "student-a"), "Student connection page was incorrect or leaked records.");
+        var cursor = first!.NextBeforeId!.Value;
+        db.ConnectRequests.Add(new ConnectRequest { StudentUserId = "student-a", AlumniUserId = "student-b", Status = ConnectStatus.Cancelled }); await db.SaveChangesAsync();
+        var older = (await student.Index("test", cursor) as ViewResult)?.Model as AlumniDirectoryPage;
+        Require(older is not null && older.MyRequests.Count == 6 && older.Query == "test" && !older.NextBeforeId.HasValue && older.MyRequests.Any(x => x.Id == active.Id) && older.MyRequests.All(x => x.StudentUserId == "student-a" && x.Id < cursor), "Older student connection page was incorrect.");
+        var alumni = Alumni(db, "student-b", AppRoles.Alumni);
+        var inbox = (await alumni.Inbox() as ViewResult)?.Model as AlumniInboxPage;
+        Require(inbox is not null && inbox.Requests.Count == 100 && inbox.NextBeforeId.HasValue && inbox.Requests.All(x => x.AlumniUserId == "student-b"), "Alumni inbox was incorrect.");
+        var olderInbox = (await alumni.Inbox(inbox!.NextBeforeId) as ViewResult)?.Model as AlumniInboxPage;
+        Require(olderInbox is not null && olderInbox.Requests.Count == 8 && olderInbox.Requests.Any(x => x.Id == active.Id), "Older alumni inbox was incorrect.");
+        Require(await student.Index(null, 0) is BadRequestResult && await alumni.Inbox(0) is BadRequestResult, "Invalid connection cursor was accepted.");
+        Require(await Alumni(db, "student-c", AppRoles.Student).Disconnect(active.Id) is NotFoundResult, "Outsider disconnected a connection.");
+        Require(await student.Disconnect(active.Id) is RedirectToActionResult && (await db.ConnectRequests.AsNoTracking().SingleAsync(x => x.Id == active.Id)).Status == ConnectStatus.Cancelled, "Student could not disconnect older connection.");
+        Require(typeof(AlumniController).GetCustomAttributes(typeof(ResponseCacheAttribute), true).OfType<ResponseCacheAttribute>().Any(a => a.NoStore), "Alumni pages lack a no-store declaration.");
+    }
 }
 static async Task AlumniConnectionState()
 {
