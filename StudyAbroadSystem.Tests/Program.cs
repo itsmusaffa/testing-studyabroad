@@ -55,6 +55,7 @@ await Run("percentage comparison validates user-supplied values", PercentageComp
 await Run("practice records are owner scoped and validated", PracticeRecordsAreOwnerScoped);
 await Run("starter checklist is limited to the authenticated owner and allowed categories", PlanningStarterChecklist);
 await Run("booking request actions preserve their route and request view", BookingRequestActionNames);
+await Run("fictional SOP drafts are owner scoped and reject stale edits", SopDraftOwnershipAndConcurrency);
 Console.WriteLine($"{total - failures.Count}/{total} checks passed.");
 if (failures.Count > 0) { foreach (var failure in failures) Console.Error.WriteLine(failure); return 1; }
 return 0;
@@ -857,6 +858,33 @@ static async Task BookingRequestActionNames()
         Require(getMethod.GetCustomAttributes(typeof(ActionNameAttribute), true).OfType<ActionNameAttribute>().Any(a => a.Name == "Request"), "GET route name changed.");
         Require(postMethod.GetCustomAttributes(typeof(ActionNameAttribute), true).OfType<ActionNameAttribute>().Any(a => a.Name == "Request"), "POST route name changed.");
         Require(Attribute.IsDefined(postMethod, typeof(ValidateAntiForgeryTokenAttribute)), "POST antiforgery declaration missing.");
+    }
+}
+
+static async Task SopDraftOwnershipAndConcurrency()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        static SopController AsUser(ApplicationDbContext database, string id)
+        {
+            var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+            return new SopController(database) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+        }
+        var owner = AsUser(db, "student-a");
+        Require(await owner.Create(new SopDraftInput { Title = " Sample draft ", Body = "Fictional text" }) is RedirectToActionResult, "Draft was not created.");
+        var draft = await db.SopDrafts.AsNoTracking().SingleAsync();
+        Require(draft.UserId == "student-a" && draft.Revision == 1 && draft.Title == "Sample draft", "Owner or revision is incorrect.");
+        var outsider = AsUser(db, "student-b");
+        Require(await outsider.Edit(draft.Id) is NotFoundResult, "Another user could read the draft.");
+        Require(await outsider.Edit(new SopDraftInput { Id = draft.Id, ExpectedRevision = 1, Title = "Changed" }) is NotFoundResult, "Another user could edit the draft.");
+        Require(await owner.Edit(new SopDraftInput { Id = draft.Id, ExpectedRevision = 1, Title = "Updated", Body = "Revised fictional text" }) is RedirectToActionResult, "Owner update failed.");
+        owner.ModelState.Clear();
+        Require(await owner.Edit(new SopDraftInput { Id = draft.Id, ExpectedRevision = 1, Title = "Stale", Body = "Stale text" }) is ViewResult && !owner.ModelState.IsValid, "Stale edit was accepted.");
+        var updated = await db.SopDrafts.AsNoTracking().SingleAsync();
+        Require(updated.Title == "Updated" && updated.Revision == 2 && updated.Body == "Revised fictional text", "Stale edit changed the record.");
+        Require(typeof(SopController).GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Student authorization declaration missing.");
+        Require(Attribute.IsDefined(typeof(SopController).GetMethod("Edit", [typeof(SopDraftInput)])!, typeof(ValidateAntiForgeryTokenAttribute)), "Edit antiforgery declaration missing.");
     }
 }
 
