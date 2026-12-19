@@ -751,6 +751,12 @@ static async Task SandboxValidationIsFailClosed()
     Require(await Validate() == SandboxValidationResult.Review, "Risk flag was ignored.");
     handler.Body = ok.Replace("\"status\":\"VALID\"", "\"status\":\"VALID\",\"status\":\"VALID\"");
     Require(await Validate() == SandboxValidationResult.Rejected, "Duplicate JSON field was accepted.");
+    handler.Body = ok.Replace("\"status\":\"VALID\"", "\"status\":\"VALID\",\"STATUS\":\"FAILED\"");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Case-variant validation status was accepted.");
+    handler.Body = ok.Replace("\"risk_level\":\"0\"", "\"risk_level\":0");
+    Require(await Validate() == SandboxValidationResult.Review, "Non-string risk level was accepted.");
+    handler.Body = ok.Replace("\"currency_amount\":\"12.34\"", "\"currency_amount\":\"12.34\",\"CURRENCY_AMOUNT\":\"999.00\"");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Case-variant validation amount was accepted.");
     handler.Body = "not json";
     Require(await Validate() == SandboxValidationResult.Rejected, "Malformed JSON was accepted.");
     handler.Body = new string('x', 65537);
@@ -781,6 +787,14 @@ static async Task SandboxSessionIsFailClosed()
     Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Redirect userinfo was accepted.");
     handler.Body = ok.Replace("\"status\":\"SUCCESS\"", "\"status\":\"SUCCESS\",\"status\":\"SUCCESS\"");
     Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Duplicate JSON property was accepted.");
+    handler.Body = ok.Replace("\"status\":\"SUCCESS\"", "\"status\":\"SUCCESS\",\"STATUS\":\"FAILED\"");
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Case-variant session status was accepted.");
+    handler.Body = ok.Replace("\"GatewayPageURL\":", "\"GATEWAYPAGEURL\":\"https://attacker.invalid\",\"GatewayPageURL\":");
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Case-variant gateway URL was accepted.");
+    handler.Body = ok.Replace("https://sandbox.sslcommerz.com/EasyCheckOut/synthetic", "https://sandbox.sslcommerz.com:8443/EasyCheckOut/synthetic");
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Non-default redirect port was accepted.");
+    handler.Body = ok.Replace("https://sandbox.sslcommerz.com/EasyCheckOut/synthetic", "https://sandbox.sslcommerz.com/EasyCheckOut/synthetic#fragment");
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Redirect fragment was accepted.");
     handler.Body = "invalid json";
     Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Malformed response was accepted.");
     handler.Body = new string('x', 65537);

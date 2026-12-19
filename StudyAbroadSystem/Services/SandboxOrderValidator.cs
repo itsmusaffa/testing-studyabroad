@@ -65,7 +65,9 @@ public sealed class SandboxOrderValidator : IDisposable
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return SandboxValidationResult.Rejected;
-            var names = new HashSet<string>(StringComparer.Ordinal);
+            // Case variants of a field are ambiguous across JSON consumers. Required
+            // names below remain exact and case-sensitive.
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var property in root.EnumerateObject())
                 if (!names.Add(property.Name)) return SandboxValidationResult.Rejected;
             if (!Text(root, "status", out var status) || (status != "VALID" && status != "VALIDATED") ||
