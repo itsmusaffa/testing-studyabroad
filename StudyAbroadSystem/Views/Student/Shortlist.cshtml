@@ -1,0 +1,6 @@
+@model ShortlistPage
+@{ ViewData["Title"] = "Your shortlist"; }
+<section class="page-heading"><div class="shell"><div class="eyebrow"><span></span> YOUR ACCOUNT</div><h1>Your <em>shortlist.</em></h1><p>Saved institutions are fictional samples, not real guidance.</p></div></section>
+<section class="shell section"><p><a class="button small" asp-action="Compare">Compare shortlisted institutions ↗</a></p>@if (TempData["Notice"] is string notice) { <p role="status">@notice</p> }
+@if (Model.Entries.Count == 0) { <p class="empty">Your shortlist is empty. <a asp-controller="Catalog" asp-action="Index">Explore sample institutions</a>.</p> }
+else { <div class="catalog-grid">@foreach (var entry in Model.Entries) { <article class="catalog-card"><div class="card-top"><span class="card-icon">✳</span><span class="badge">SAMPLE</span></div><p class="card-country">@entry.University.Country.Name</p><h3>@entry.University.Name</h3><a asp-controller="Catalog" asp-action="Details" asp-route-id="@entry.UniversityId">View institution ↗</a><form asp-action="RemoveFromShortlist" method="post"><input type="hidden" name="id" value="@entry.Id" /><button type="submit" class="link-button">Remove from shortlist</button></form></article> }</div> }</section>

@@ -1,0 +1,110 @@
+using System.Globalization;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using StudyAbroadSystem.Data;
+using StudyAbroadSystem.Models;
+using StudyAbroadSystem.ViewModels;
+namespace StudyAbroadSystem.Controllers;
+
+[Authorize]
+public class BookingsController(ApplicationDbContext db) : Controller
+{
+    private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
+    private static bool TryFutureUtc(string? text, out long seconds)
+    {
+        seconds = 0;
+        if (!DateTime.TryParseExact(text, "yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)) return false;
+        seconds = new DateTimeOffset(DateTime.SpecifyKind(date, DateTimeKind.Utc)).ToUnixTimeSeconds();
+        return seconds > DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    }
+    [HttpGet, Authorize(Roles = AppRoles.Student)] public IActionResult Request(string? tutorUserId)
+    {
+        if (string.IsNullOrWhiteSpace(tutorUserId) || tutorUserId.Length > 450) return BadRequest();
+        return View(new BookingInput { TutorUserId = tutorUserId });
+    }
+    [HttpPost, Authorize(Roles = AppRoles.Student), ValidateAntiForgeryToken] public async Task<IActionResult> Request(BookingInput input)
+    {
+        var userId = CurrentUserId; if (userId is null) return Forbid();
+        if (input.TutorUserId == userId) ModelState.AddModelError("", "You cannot request a session with yourself.");
+        if (input.DurationMinutes is < 1 or > 1440) ModelState.AddModelError(nameof(input.DurationMinutes), "Duration must be between 1 and 1,440 minutes.");
+        if (!TryFutureUtc(input.StartUtc, out var start)) ModelState.AddModelError(nameof(input.StartUtc), "Enter a future UTC date and time.");
+        if (!ModelState.IsValid) return View(input);
+        if (!await db.TutorProfiles.AnyAsync(x => x.UserId == input.TutorUserId && x.IsDiscoverable)) return NotFound();
+        db.BookingRequests.Add(new BookingRequest { StudentUserId = userId, TutorUserId = input.TutorUserId, StartUnixSeconds = start, DurationMinutes = input.DurationMinutes });
+        db.UserNotifications.Add(new UserNotification { RecipientUserId = input.TutorUserId, Target = NotificationTarget.TutorBookings, Message = "A student requested a session." });
+        await db.SaveChangesAsync(); TempData["Notice"] = "Your request is pending tutor review. No payment was taken."; return RedirectToAction(nameof(MyRequests));
+    }
+    [HttpGet, Authorize(Roles = AppRoles.Student)] public async Task<IActionResult> MyRequests()
+    {
+        var id = CurrentUserId; if (id is null) return Forbid();
+        return View(await db.BookingRequests.AsNoTracking().Where(x => x.StudentUserId == id).Include(x => x.Tutor).OrderByDescending(x => x.Id).Take(100).ToListAsync());
+    }
+    [HttpGet, Authorize(Roles = AppRoles.Tutor)] public async Task<IActionResult> Inbox()
+    {
+        var id = CurrentUserId; if (id is null) return Forbid();
+        return View(await db.BookingRequests.AsNoTracking().Where(x => x.TutorUserId == id).OrderByDescending(x => x.Id).Take(100).ToListAsync());
+    }
+    [HttpPost, Authorize(Roles = AppRoles.Tutor), ValidateAntiForgeryToken] public async Task<IActionResult> Respond(int id, BookingStatus decision)
+    {
+        var tutorId = CurrentUserId; if (tutorId is null) return Forbid();
+        if (!ModelState.IsValid || (decision != BookingStatus.Accepted && decision != BookingStatus.Declined)) return BadRequest();
+        var now = DateTimeOffset.UtcNow; var nowSeconds = now.ToUnixTimeSeconds();
+        var candidates = db.BookingRequests.Where(x => x.Id == id && x.TutorUserId == tutorId && x.Status == BookingStatus.Pending);
+        if (decision == BookingStatus.Accepted)
+            candidates = candidates.Where(x => x.StartUnixSeconds > nowSeconds && !db.BookingRequests.Any(other => other.Id != x.Id && other.TutorUserId == tutorId && other.Status == BookingStatus.Accepted && other.StartUnixSeconds < x.StartUnixSeconds + x.DurationMinutes * 60L && x.StartUnixSeconds < other.StartUnixSeconds + other.DurationMinutes * 60L));
+        // One atomic update checks owner, current state and overlapping accepted sessions.
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var changed = await candidates.ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, decision).SetProperty(x => x.UpdatedAtUtc, now));
+        if (changed != 1) { TempData["Notice"] = "The request was unavailable, no longer pending, in the past or conflicts with an accepted session."; return RedirectToAction(nameof(Inbox)); }
+        var studentId = await db.BookingRequests.AsNoTracking().Where(x => x.Id == id && x.TutorUserId == tutorId).Select(x => x.StudentUserId).SingleAsync();
+        db.UserNotifications.Add(new UserNotification { RecipientUserId = studentId, Target = NotificationTarget.StudentBookings, Message = decision == BookingStatus.Accepted ? "A tutor accepted your session request." : "A tutor declined your session request." });
+        await db.SaveChangesAsync(); await transaction.CommitAsync();
+        TempData["Notice"] = "The request status was updated. No payment was taken."; return RedirectToAction(nameof(Inbox));
+    }
+    [HttpPost, Authorize(Roles = AppRoles.Student), ValidateAntiForgeryToken] public async Task<IActionResult> Reschedule(RescheduleInput input)
+    {
+        var id = CurrentUserId; if (id is null) return Forbid();
+        if (!ModelState.IsValid || input.Id < 1 || input.DurationMinutes is < 1 or > 1440 || !TryFutureUtc(input.StartUtc, out var start)) return BadRequest();
+        var now = DateTimeOffset.UtcNow;
+        // Accepted requests return to pending; the earlier accepted time is released.
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var changed = await db.BookingRequests.Where(x => x.Id == input.Id && x.StudentUserId == id && (x.Status == BookingStatus.Pending || x.Status == BookingStatus.Accepted))
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.StartUnixSeconds, start).SetProperty(x => x.DurationMinutes, input.DurationMinutes).SetProperty(x => x.Status, BookingStatus.Pending).SetProperty(x => x.UpdatedAtUtc, now));
+        if (changed != 1) return NotFound();
+        var tutorId = await db.BookingRequests.AsNoTracking().Where(x => x.Id == input.Id && x.StudentUserId == id).Select(x => x.TutorUserId).SingleAsync();
+        db.UserNotifications.Add(new UserNotification { RecipientUserId = tutorId, Target = NotificationTarget.TutorBookings, Message = "A student requested a new session time." });
+        await db.SaveChangesAsync(); await transaction.CommitAsync();
+        TempData["Notice"] = "The new time is pending tutor review; any earlier accepted time was released."; return RedirectToAction(nameof(MyRequests));
+    }
+    [HttpPost, Authorize(Roles = AppRoles.Student + "," + AppRoles.Tutor), ValidateAntiForgeryToken] public async Task<IActionResult> Cancel(int id)
+    {
+        var userId = CurrentUserId; if (userId is null) return Forbid();
+        var student = User.IsInRole(AppRoles.Student); var tutor = User.IsInRole(AppRoles.Tutor); var now = DateTimeOffset.UtcNow;
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var changed = await db.BookingRequests.Where(x => x.Id == id && (x.Status == BookingStatus.Pending || x.Status == BookingStatus.Accepted) && ((student && x.StudentUserId == userId) || (tutor && x.TutorUserId == userId)))
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Cancelled).SetProperty(x => x.UpdatedAtUtc, now));
+        if (changed != 1) return NotFound();
+        var parties = await db.BookingRequests.AsNoTracking().Where(x => x.Id == id).Select(x => new { x.TutorUserId, x.StudentUserId }).SingleAsync();
+        var actedAsTutor = tutor && parties.TutorUserId == userId;
+        db.UserNotifications.Add(new UserNotification { RecipientUserId = actedAsTutor ? parties.StudentUserId : parties.TutorUserId, Target = actedAsTutor ? NotificationTarget.StudentBookings : NotificationTarget.TutorBookings, Message = "A session request was cancelled." });
+        await db.SaveChangesAsync(); await transaction.CommitAsync();
+        TempData["Notice"] = "The session request was cancelled; no payment was handled.";
+        return RedirectToAction(actedAsTutor ? nameof(Inbox) : nameof(MyRequests));
+    }
+    [HttpPost, Authorize(Roles = AppRoles.Tutor), ValidateAntiForgeryToken] public async Task<IActionResult> Complete(int id)
+    {
+        var userId = CurrentUserId; if (userId is null) return Forbid();
+        var now = DateTimeOffset.UtcNow;
+        var nowSeconds = now.ToUnixTimeSeconds();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var changed = await db.BookingRequests.Where(x => x.Id == id && x.TutorUserId == userId && x.Status == BookingStatus.Accepted && x.StartUnixSeconds + x.DurationMinutes * 60L <= nowSeconds)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Completed).SetProperty(x => x.UpdatedAtUtc, now));
+        if (changed != 1) return NotFound();
+        var studentId = await db.BookingRequests.AsNoTracking().Where(x => x.Id == id && x.TutorUserId == userId).Select(x => x.StudentUserId).SingleAsync();
+        db.UserNotifications.Add(new UserNotification { RecipientUserId = studentId, Target = NotificationTarget.StudentBookings, Message = "A tutor marked a session complete." });
+        await db.SaveChangesAsync(); await transaction.CommitAsync();
+        TempData["Notice"] = "The session was marked complete. No payment was handled."; return RedirectToAction(nameof(Inbox));
+    }
+}

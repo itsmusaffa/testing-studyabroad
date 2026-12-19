@@ -1,0 +1,5 @@
+@model StudentProfileInput
+@{ ViewData["Title"] = "Your profile"; }
+<section class="auth-section"><div class="auth-card"><div class="eyebrow"><span></span> YOUR ACCOUNT</div><h1>Your <em>profile.</em></h1><p>Choose the name you would like to see in your profile.</p>
+@if (TempData["Notice"] is string notice) { <p role="status">@notice</p> }
+<form asp-action="Profile" method="post"><div asp-validation-summary="All" class="validation" role="alert"></div><label asp-for="DisplayName"></label><input asp-for="DisplayName" autocomplete="name" maxlength="100" /><span asp-validation-for="DisplayName" class="validation"></span><button class="button full" type="submit">Save profile ↗</button></form><p><a asp-action="Shortlist">View your shortlist →</a></p></div></section>

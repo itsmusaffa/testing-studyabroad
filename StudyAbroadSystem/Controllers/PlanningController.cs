@@ -1,0 +1,62 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using StudyAbroadSystem.Data;
+using StudyAbroadSystem.Models;
+using StudyAbroadSystem.ViewModels;
+namespace StudyAbroadSystem.Controllers;
+
+// Student access is enforced by the server; personal records are owner scoped.
+[Authorize(Roles = AppRoles.Student)]
+public class PlanningController(ApplicationDbContext db) : Controller
+{
+    private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
+    private async Task<PlanningPage> PageFor(string userId, PlanningInput? input = null, PlanningCategory? filter = null) => new()
+    {
+        Input = input ?? new PlanningInput { Category = filter },
+        Filter = filter,
+        Entries = await db.PlanningEntries.AsNoTracking().Where(x => x.UserId == userId && (!filter.HasValue || x.Category == filter.Value))
+            .OrderByDescending(x => x.Id).Take(200).ToListAsync()
+    };
+
+    [HttpGet] public async Task<IActionResult> Index(PlanningCategory? category = null)
+    {
+        var userId = CurrentUserId;
+        if (userId is null) return Forbid();
+        if (!ModelState.IsValid || (category.HasValue && !Enum.IsDefined(category.Value))) return BadRequest();
+        return View(await PageFor(userId, filter: category));
+    }
+
+    [HttpPost, ValidateAntiForgeryToken]
+    public async Task<IActionResult> Create(PlanningInput input)
+    {
+        var userId = CurrentUserId;
+        if (userId is null) return Forbid();
+        input.Title = input.Title?.Trim() ?? "";
+        input.Notes = string.IsNullOrWhiteSpace(input.Notes) ? null : input.Notes.Trim();
+        if (input.Title.Length is 0 or > 150) ModelState.AddModelError(nameof(input.Title), "Enter a title of up to 150 characters.");
+        if (input.Notes?.Length > 1000) ModelState.AddModelError(nameof(input.Notes), "Notes must be no more than 1,000 characters.");
+        if (!input.Category.HasValue || !Enum.IsDefined(input.Category.Value)) ModelState.AddModelError(nameof(input.Category), "Choose a valid category.");
+        if (!ModelState.IsValid) return View("Index", await PageFor(userId, input));
+        db.PlanningEntries.Add(new PlanningEntry { UserId = userId, Title = input.Title, Notes = input.Notes, Category = input.Category!.Value });
+        await db.SaveChangesAsync();
+        TempData["Notice"] = "Your planning item was added.";
+        return RedirectToAction(nameof(Index));
+    }
+
+    [HttpPost, ValidateAntiForgeryToken]
+    public async Task<IActionResult> SetStatus(int id, PlanningStatus status)
+    {
+        var userId = CurrentUserId;
+        if (userId is null) return Forbid();
+        if (!ModelState.IsValid || !Enum.IsDefined(status)) return BadRequest();
+        var entry = await db.PlanningEntries.SingleOrDefaultAsync(x => x.Id == id && x.UserId == userId);
+        if (entry is null) return NotFound();
+        entry.Status = status;
+        entry.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync();
+        TempData["Notice"] = "Your planning status was updated.";
+        return RedirectToAction(nameof(Index));
+    }
+}
