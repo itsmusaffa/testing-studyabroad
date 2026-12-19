@@ -7,6 +7,11 @@ public class PlanningInput
     [Required] public PlanningCategory? Category { get; set; }
     [StringLength(1000)] public string? Notes { get; set; }
 }
+public class PlanningEditInput : PlanningInput
+{
+    [Range(1, int.MaxValue)] public int Id { get; set; }
+    [Required] public DateTimeOffset? ExpectedUpdatedAtUtc { get; set; }
+}
 public class PlanningPage
 {
     public IReadOnlyList<PlanningEntry> Entries { get; init; } = Array.Empty<PlanningEntry>();

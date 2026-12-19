@@ -1,0 +1,10 @@
+@model PercentageComparisonPage
+@{ ViewData["Title"] = "Personal percentage comparison"; }
+<section class="page-heading"><div class="shell"><div class="eyebrow"><span></span> PERSONAL RESEARCH</div><h1>Compare two <em>percentages.</em></h1><p>This is arithmetic on values you enter, not an eligibility assessment, admissions prediction or verified requirement. Sample programmes in this site are fictional.</p><p>Only compare values on the same percentage scale. Independently check current requirements with the real institution. Many other conditions may apply; a comparison cannot determine eligibility.</p></div></section>
+<section class="shell section"><div class="detail-grid"><div><h2>Enter your own values</h2><p>For this prototype use fictional values only. Values are not saved by the application; browser or server logging practices still require review.</p>
+<form asp-action="Compare" method="post"><div asp-validation-summary="All" class="validation" role="alert"></div>
+<label asp-for="Input.Percentage"></label><input asp-for="Input.Percentage" type="number" min="0" max="100" step="any" />
+<label asp-for="Input.Threshold"></label><input asp-for="Input.Threshold" type="number" min="0" max="100" step="any" />
+<button class="button" type="submit">Compare percentages</button></form>
+@if (Model.AtOrAboveThreshold.HasValue) { <div role="status"><h2>Comparison only</h2><p>@(Model.AtOrAboveThreshold.Value ? "Your entered percentage is at or above your entered threshold." : "Your entered percentage is below your entered threshold.")</p><p>This result does not establish eligibility or a decision. Verify all requirements independently.</p></div> }
+</div><aside class="aside-card"><h2>Next steps</h2><p>Use your planning board for reminders to check official requirements. Do not enter sensitive information.</p><a asp-controller="Planning" asp-action="Index" asp-route-category="5">Open eligibility research reminders →</a></aside></div></section>

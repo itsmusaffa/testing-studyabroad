@@ -1,0 +1,8 @@
+@model PracticePage
+@{ ViewData["Title"] = "Practice tracker"; }
+<section class="page-heading"><div class="shell"><div class="eyebrow"><span></span> PERSONAL TEST PREPARATION</div><h1>Track your <em>practice.</em></h1><p>Record your own practice percentages. These are not official test scores, eligibility assessments, registrations or verified results. Use fictional data only.</p></div></section>
+<section class="shell section"><div class="detail-grid"><div><h2>Your practice records</h2>@if (TempData["Notice"] is string notice) { <p role="status">@notice</p> }
+@if (Model.Attempts.Count == 0) { <p class="empty">No practice records yet.</p> }
+@foreach (var attempt in Model.Attempts) { <article class="detail-row"><div><h3>@attempt.Label</h3><p>@attempt.Percentage% · self-reported practice</p></div></article> }
+<p class="muted">Showing up to 200 newest records. Editing and deletion are not available yet; do not enter sensitive information.</p><p><a asp-controller="Planning" asp-action="Index" asp-route-category="3">Open preparation reminders →</a></p></div>
+<aside class="aside-card"><h2>Add a practice record</h2><form asp-action="Create" method="post"><div asp-validation-summary="All" class="validation" role="alert"></div><label asp-for="Input.Label">Practice label</label><input asp-for="Input.Label" name="Label" maxlength="100" /><label asp-for="Input.Percentage">Self-reported percentage (whole number)</label><input asp-for="Input.Percentage" name="Percentage" type="number" min="0" max="100" step="1" /><button class="button full" type="submit">Save practice record</button></form></aside></div></section>

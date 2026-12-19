@@ -50,6 +50,11 @@ await Run("dashboard counts only the current student's records", DashboardIsOwne
 await Run("scholarship discovery filters sample records", ScholarshipDiscoveryFilters);
 await Run("planning category filters preserve owner isolation", PlanningCategoryFilter);
 await Run("programme discovery combines search, destination and level filters", ProgrammeDiscoveryFilters);
+await Run("planning edit enforces ownership and validates input", PlanningEditOwnership);
+await Run("percentage comparison validates user-supplied values", PercentageComparisonValidation);
+await Run("practice records are owner scoped and validated", PracticeRecordsAreOwnerScoped);
+await Run("starter checklist is limited to the authenticated owner and allowed categories", PlanningStarterChecklist);
+await Run("booking request actions preserve their route and request view", BookingRequestActionNames);
 Console.WriteLine($"{total - failures.Count}/{total} checks passed.");
 if (failures.Count > 0) { foreach (var failure in failures) Console.Error.WriteLine(failure); return 1; }
 return 0;
@@ -751,6 +756,107 @@ static async Task ProgrammeDiscoveryFilters()
         var empty = await controller.Programmes("computing", university.CountryId + 1, null) as ViewResult;
         Require(empty?.Model is IReadOnlyList<Programme> noMatches && noMatches.Count == 0, "Destination filter failed.");
         Require(await controller.Programmes(null, null, new string('x', 81)) is BadRequestResult, "Oversized level must be rejected.");
+    }
+}
+
+static async Task PlanningEditOwnership()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var entry = new PlanningEntry { UserId = "student-a", Title = "Sample", Category = PlanningCategory.Eligibility };
+        db.PlanningEntries.Add(entry);
+        await db.SaveChangesAsync();
+        static PlanningController AsUser(ApplicationDbContext database, string id)
+        {
+            var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+            return new PlanningController(database) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+        }
+        var outsider = AsUser(db, "student-b");
+        Require(await outsider.Edit(entry.Id) is NotFoundResult, "Another user could read the edit form.");
+        Require(await outsider.Edit(new PlanningEditInput { Id = entry.Id, Title = "Changed", Category = PlanningCategory.SopReview }) is NotFoundResult, "Another user could edit the record.");
+        var owner = AsUser(db, "student-a");
+        Require(await owner.Edit(new PlanningEditInput { Id = entry.Id, Title = " ", Category = PlanningCategory.SopReview }) is ViewResult, "Blank title was accepted.");
+        owner.ModelState.Clear();
+        var originalTimestamp = entry.UpdatedAtUtc;
+        Require(await owner.Edit(new PlanningEditInput { Id = entry.Id, Title = " Updated ", Category = PlanningCategory.SopReview, Notes = " Note ", ExpectedUpdatedAtUtc = originalTimestamp }) is RedirectToActionResult, "Owner update failed.");
+        var updated = await db.PlanningEntries.AsNoTracking().SingleAsync();
+        Require(updated.UserId == "student-a" && updated.Title == "Updated" && updated.Notes == "Note" && updated.Category == PlanningCategory.SopReview, "Owner update is incorrect.");
+        owner.ModelState.Clear();
+        var stale = await owner.Edit(new PlanningEditInput { Id = entry.Id, Title = "Stale", Category = PlanningCategory.Eligibility, ExpectedUpdatedAtUtc = originalTimestamp });
+        Require(stale is ViewResult && !owner.ModelState.IsValid, "Stale edit was not rejected.");
+        Require((await db.PlanningEntries.AsNoTracking().SingleAsync()).Title == "Updated", "Stale edit overwrote the newer value.");
+        Require(Attribute.IsDefined(typeof(PlanningController).GetMethod("Edit", [typeof(PlanningEditInput)])!, typeof(ValidateAntiForgeryTokenAttribute)), "Edit POST has no antiforgery declaration.");
+    }
+}
+
+static Task PercentageComparisonValidation()
+{
+    var controller = new EligibilityController();
+    var equal = controller.Compare(new PercentageComparisonInput { Percentage = 75m, Threshold = 75m }) as ViewResult;
+    Require(equal?.Model is PercentageComparisonPage { AtOrAboveThreshold: true }, "Equal values should compare at the threshold.");
+    var lower = controller.Compare(new PercentageComparisonInput { Percentage = 49.5m, Threshold = 50m }) as ViewResult;
+    Require(lower?.Model is PercentageComparisonPage { AtOrAboveThreshold: false }, "Lower percentage comparison failed.");
+    var invalid = controller.Compare(new PercentageComparisonInput { Percentage = -1m, Threshold = 101m }) as ViewResult;
+    Require(invalid?.Model is PercentageComparisonPage { AtOrAboveThreshold: null } && !controller.ModelState.IsValid, "Out-of-range values were accepted.");
+    var type = typeof(EligibilityController);
+    Require(type.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Student role declaration missing.");
+    Require(Attribute.IsDefined(type.GetMethod("Compare")!, typeof(ValidateAntiForgeryTokenAttribute)), "Antiforgery declaration missing.");
+    return Task.CompletedTask;
+}
+
+static async Task PracticeRecordsAreOwnerScoped()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.PracticeAttempts.Add(new PracticeAttempt { UserId = "student-b", Label = "Other record", Percentage = 75 });
+        await db.SaveChangesAsync();
+        var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "student-a"), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+        var controller = new PracticeController(db) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+        var invalid = await controller.Create(new PracticeInput { Label = " ", Percentage = 101 });
+        Require(invalid is ViewResult && await db.PracticeAttempts.CountAsync() == 1, "Invalid practice record was saved.");
+        controller.ModelState.Clear();
+        Require(await controller.Create(new PracticeInput { Label = " Example ", Percentage = 50 }) is RedirectToActionResult, "Practice record was not saved.");
+        var result = await controller.Index() as ViewResult;
+        var page = result?.Model as PracticePage;
+        Require(page is not null && page.Attempts.Count == 1 && page.Attempts[0].UserId == "student-a" && page.Attempts[0].Label == "Example", "Practice records are not owner scoped.");
+        Require(typeof(PracticeController).GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), "Student role declaration missing.");
+        Require(Attribute.IsDefined(typeof(PracticeController).GetMethod("Create")!, typeof(ValidateAntiForgeryTokenAttribute)), "Antiforgery declaration missing.");
+    }
+}
+
+static async Task PlanningStarterChecklist()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "student-a"), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+        var controller = new PlanningController(db) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+        Require(await controller.AddStarterChecklist(PlanningCategory.Eligibility) is BadRequestResult, "Unsupported checklist was accepted.");
+        Require(await db.PlanningEntries.CountAsync() == 0, "Unsupported category created records.");
+        Require(await controller.AddStarterChecklist(PlanningCategory.SopReview) is RedirectToActionResult, "Checklist was not added.");
+        var entries = await db.PlanningEntries.AsNoTracking().ToListAsync();
+        Require(entries.Count == 3 && entries.All(x => x.UserId == "student-a" && x.Category == PlanningCategory.SopReview && x.Status == PlanningStatus.NotStarted), "Checklist was not scoped to its owner and category.");
+        Require(Attribute.IsDefined(typeof(PlanningController).GetMethod("AddStarterChecklist")!, typeof(ValidateAntiForgeryTokenAttribute)), "Antiforgery declaration missing.");
+    }
+}
+
+static async Task BookingRequestActionNames()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var controller = Bookings(db, "student-a", AppRoles.Student);
+        var get = controller.RequestSession("student-b") as ViewResult;
+        Require(get?.ViewName == "Request" && get.Model is BookingInput { TutorUserId: "student-b" }, "GET did not retain the request view.");
+        var invalid = await controller.RequestSession(new BookingInput { TutorUserId = "student-b", StartUtc = "invalid", DurationMinutes = 30 }) as ViewResult;
+        Require(invalid?.ViewName == "Request", "Invalid POST did not retain the request view.");
+        var getMethod = typeof(BookingsController).GetMethod("RequestSession", [typeof(string)])!;
+        var postMethod = typeof(BookingsController).GetMethod("RequestSession", [typeof(BookingInput)])!;
+        Require(getMethod.GetCustomAttributes(typeof(ActionNameAttribute), true).OfType<ActionNameAttribute>().Any(a => a.Name == "Request"), "GET route name changed.");
+        Require(postMethod.GetCustomAttributes(typeof(ActionNameAttribute), true).OfType<ActionNameAttribute>().Any(a => a.Name == "Request"), "POST route name changed.");
+        Require(Attribute.IsDefined(postMethod, typeof(ValidateAntiForgeryTokenAttribute)), "POST antiforgery declaration missing.");
     }
 }
 
