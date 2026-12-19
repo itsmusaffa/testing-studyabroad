@@ -37,7 +37,15 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         {
             entity.HasKey(x => x.UserId);
             entity.HasOne(x => x.User).WithOne().HasForeignKey<StudentProfile>(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
-            entity.ToTable(t => t.HasCheckConstraint("CK_StudentProfiles_DisplayName", "length(trim([DisplayName])) BETWEEN 1 AND 100"));
+            entity.HasOne(x => x.PreferredCountry).WithMany().HasForeignKey(x => x.PreferredCountryId).OnDelete(DeleteBehavior.Restrict);
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_StudentProfiles_DisplayName", "length(trim([DisplayName])) BETWEEN 1 AND 100");
+                t.HasCheckConstraint("CK_StudentProfiles_Subject", "[SubjectInterest] IS NULL OR length(trim([SubjectInterest])) BETWEEN 1 AND 100");
+                t.HasCheckConstraint("CK_StudentProfiles_StudyLevel", "[StudyLevel] IS NULL OR [StudyLevel] IN ('Undergraduate', 'Masters', 'Doctoral', 'Undecided')");
+                t.HasCheckConstraint("CK_StudentProfiles_ProfileKey", "length([ProfileKey]) = 32 AND [ProfileKey] NOT GLOB '*[^0-9a-f]*'");
+                t.HasCheckConstraint("CK_StudentProfiles_Revision", "[Revision] BETWEEN 1 AND 2147483647");
+            });
         });
         builder.Entity<UniversityShortlistEntry>(entity =>
         {
@@ -204,8 +212,10 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             entity.HasOne(x => x.Tutor).WithMany().HasForeignKey(x => x.TutorUserId).OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(x => new { x.TutorUserId, x.Status, x.StartUnixSeconds });
             entity.HasIndex(x => x.StudentUserId);
+            entity.Property(x => x.ConversationVersion).HasDefaultValue(1);
             entity.ToTable(t =>
             {
+                t.HasCheckConstraint("CK_Booking_ConversationVersion", "[ConversationVersion] BETWEEN 1 AND 2147483647");
                 t.HasCheckConstraint("CK_Booking_Status", "[Status] BETWEEN 1 AND 5");
                 t.HasCheckConstraint("CK_Booking_Duration", "[DurationMinutes] BETWEEN 1 AND 1440");
                 t.HasCheckConstraint("CK_Booking_DifferentUsers", "[StudentUserId] <> [TutorUserId]");
@@ -217,7 +227,11 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             entity.HasOne(x => x.Sender).WithMany().HasForeignKey(x => x.SenderUserId).OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(x => new { x.BookingRequestId, x.Id });
             entity.HasIndex(x => new { x.SenderUserId, x.Id });
-            entity.ToTable(t => t.HasCheckConstraint("CK_BookingMessage_Body", "length(trim([Body])) BETWEEN 1 AND 2000"));
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_BookingMessage_Body", "length(trim([Body])) BETWEEN 1 AND 2000");
+                t.HasCheckConstraint("CK_BookingMessage_ConversationVersion", "[ConversationVersion] BETWEEN 1 AND 2147483647");
+            });
         });
         builder.Entity<UserNotification>(entity =>
         {

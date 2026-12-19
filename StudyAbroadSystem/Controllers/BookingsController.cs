@@ -114,8 +114,8 @@ public class BookingsController(ApplicationDbContext db) : Controller
         var now = DateTimeOffset.UtcNow;
         // Accepted requests return to pending; the earlier accepted time is released.
         await using var transaction = await db.Database.BeginTransactionAsync();
-        var changed = await db.BookingRequests.Where(x => x.Id == input.Id && x.StudentUserId == id && x.Status == input.ExpectedStatus && x.StartUnixSeconds == input.ExpectedStartUnixSeconds && x.DurationMinutes == input.ExpectedDurationMinutes)
-            .ExecuteUpdateAsync(s => s.SetProperty(x => x.StartUnixSeconds, start).SetProperty(x => x.DurationMinutes, input.DurationMinutes).SetProperty(x => x.Status, BookingStatus.Pending).SetProperty(x => x.UpdatedAtUtc, now));
+        var changed = await db.BookingRequests.Where(x => x.Id == input.Id && x.StudentUserId == id && x.Status == input.ExpectedStatus && x.StartUnixSeconds == input.ExpectedStartUnixSeconds && x.DurationMinutes == input.ExpectedDurationMinutes && x.ConversationVersion < int.MaxValue)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.StartUnixSeconds, start).SetProperty(x => x.DurationMinutes, input.DurationMinutes).SetProperty(x => x.Status, BookingStatus.Pending).SetProperty(x => x.ConversationVersion, x => x.ConversationVersion + 1).SetProperty(x => x.UpdatedAtUtc, now));
         if (changed != 1)
         {
             if (!await db.BookingRequests.AsNoTracking().AnyAsync(x => x.Id == input.Id && x.StudentUserId == id)) return NotFound();

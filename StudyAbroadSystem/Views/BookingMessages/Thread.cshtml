@@ -3,11 +3,11 @@
 <section class="page-heading"><div class="shell"><div class="eyebrow"><span></span> FICTIONAL SESSION</div><h1>Session <em>messages.</em></h1><p>Only the student and tutor of this accepted session may use this thread. Use fictional information only; no email or meeting link is sent.</p></div></section>
 <section class="shell section">
 @if (TempData["Notice"] is string notice) { <p role="status">@notice</p> }
-<p class="muted">A generic in-app notice is sent without the message text. If the request closes, the conversation becomes unavailable. If it is accepted again, retained messages can become visible again. You can delete your own sent messages while signed in; notices, copies and backups remain.</p>
+<p class="muted">A generic in-app notice is sent without the message text. Closing a request hides its thread. Rescheduling starts a separate conversation if the new request is accepted; earlier messages remain stored and senders can delete their own. Notices, copies and backups remain. These protections are unverified.</p>
 <p><a asp-action="MySent">Manage your sent session messages →</a></p>
 <nav aria-label="Session message pages">@if (Model.NextBeforeId.HasValue) { <a asp-action="Thread" asp-route-id="@Model.BookingId" asp-route-beforeId="@Model.NextBeforeId">Older messages</a> } @if (Model.BeforeId.HasValue) { <a asp-action="Thread" asp-route-id="@Model.BookingId">Latest messages</a> }</nav>
 @if (Model.Messages.Count == 0) { <p class="empty">No messages on this page.</p> }
 @foreach (var message in Model.Messages) { <article class="detail-row"><div><h2>@(message.SenderUserId == Model.CurrentUserId ? "You" : "Other participant")</h2><p class="preserve-lines">@message.Body</p></div></article> }
 <p class="muted">Showing up to 100 messages per page, newest first.</p>
-<form asp-action="Send" method="post"><input type="hidden" name="bookingId" value="@Model.BookingId" /><label for="body">Fictional message (up to 2,000 characters)</label><textarea id="body" name="body" maxlength="2000" required></textarea><button class="button" type="submit">Send message</button></form>
+<form asp-action="Send" method="post"><input type="hidden" name="bookingId" value="@Model.BookingId" /><input type="hidden" name="expectedConversationVersion" value="@Model.ConversationVersion" /><label for="body">Fictional message (up to 2,000 characters)</label><textarea id="body" name="body" maxlength="2000" required></textarea><button class="button" type="submit">Send message</button></form>
 </section>

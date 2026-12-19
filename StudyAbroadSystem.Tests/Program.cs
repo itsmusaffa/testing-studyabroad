@@ -18,6 +18,7 @@ using StudyAbroadSystem.ViewModels;
 var failures = new List<string>();
 var total = 0;
 await Run("profile uses the authenticated user", ProfileIsOwned);
+await Run("fictional student profiles validate interests and reject stale saves", StudentProfileRevision);
 await Run("shortlist rejects another user's entry", CannotRemoveAnotherUsersEntry);
 await Run("shortlist reads are owner scoped", ReadsAreOwnerScoped);
 await Run("shortlist prevents duplicate user and university pairs", DuplicateIsRejected);
@@ -135,6 +136,43 @@ static StudentController Controller(ApplicationDbContext db, string id)
 }
 static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
 
+static async Task StudentProfileRevision()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var owner = Controller(db, "student-a");
+        var countryId = await db.Countries.Select(x => x.Id).SingleAsync();
+        Require(await owner.Profile(new StudentProfileInput { DisplayName = " Sample ", SubjectInterest = " Fictional science ", StudyLevel = "Masters", PreferredCountryId = countryId }) is RedirectToActionResult, "Profile creation failed.");
+        db.ChangeTracker.Clear();
+        var created = await db.StudentProfiles.AsNoTracking().SingleAsync();
+        Require(created.UserId == "student-a" && created.Revision == 1 && created.SubjectInterest == "Fictional science" && created.StudyLevel == "Masters" && created.PreferredCountryId == countryId, "Fictional profile values were incorrect.");
+        var duplicate = Controller(db, "student-a");
+        Require(await duplicate.Profile(new StudentProfileInput { DisplayName = "Duplicate" }) is ViewResult && !duplicate.ModelState.IsValid, "Concurrent first save overwrote an existing profile.");
+        var update = Controller(db, "student-a");
+        Require(await update.Profile(new StudentProfileInput { DisplayName = "Updated", SubjectInterest = "", StudyLevel = "Doctoral", ExpectedProfileKey = created.ProfileKey, ExpectedRevision = 1 }) is RedirectToActionResult, "Profile update failed.");
+        var stale = Controller(db, "student-a");
+        Require(await stale.Profile(new StudentProfileInput { DisplayName = "Stale", ExpectedProfileKey = created.ProfileKey, ExpectedRevision = 1 }) is ViewResult && !stale.ModelState.IsValid, "Stale profile update was accepted.");
+        var invalid = Controller(db, "student-b");
+        var invalidView = await invalid.Profile(new StudentProfileInput { DisplayName = "Other", StudyLevel = "Invented", PreferredCountryId = int.MaxValue }) as ViewResult;
+        Require(invalidView?.Model is StudentProfileInput { Countries.Count: 1 } && !invalid.ModelState.IsValid && invalid.ModelState.ContainsKey(nameof(StudentProfileInput.PreferredCountryId)), "Invalid values were accepted or country choices were lost.");
+        var current = await db.StudentProfiles.AsNoTracking().SingleAsync();
+        Require(current.UserId == "student-a" && current.DisplayName == "Updated" && current.StudyLevel == "Doctoral" && current.SubjectInterest is null && current.PreferredCountryId is null && current.Revision == 2, "A stale or foreign action changed the profile.");
+        Require(await Controller(db, "student-b").Profile() is ViewResult { Model: StudentProfileInput { ExpectedRevision: 0, DisplayName: "" } }, "Another student's profile was returned.");
+        var universityId = await db.Universities.Select(x => x.Id).SingleAsync();
+        db.UniversityShortlistEntries.Add(new UniversityShortlistEntry { UserId = "student-a", UniversityId = universityId }); await db.SaveChangesAsync();
+        Require(await Controller(db, "student-b").DeleteProfile(created.ProfileKey, 2, true) is NotFoundResult && await Controller(db, "student-a").DeleteProfile(created.ProfileKey, 2, false) is BadRequestResult, "Another student deleted the profile or confirmation was bypassed.");
+        Require(await Controller(db, "student-a").DeleteProfile(created.ProfileKey, 1, true) is RedirectToActionResult && await db.StudentProfiles.AsNoTracking().AnyAsync(x => x.UserId == "student-a"), "A stale deletion removed the profile.");
+        Require(await Controller(db, "student-a").DeleteProfile(created.ProfileKey, 2, true) is RedirectToActionResult && !await db.StudentProfiles.AsNoTracking().AnyAsync(x => x.UserId == "student-a") && await db.UniversityShortlistEntries.AnyAsync(x => x.UserId == "student-a"), "Confirmed profile deletion failed or removed another record.");
+        Require(await Controller(db, "student-a").Profile(new StudentProfileInput { DisplayName = "Recreated" }) is RedirectToActionResult, "Profile recreation failed.");
+        var recreated = await db.StudentProfiles.AsNoTracking().SingleAsync();
+        Require(recreated.ProfileKey != created.ProfileKey && recreated.Revision == 1, "Recreated profile did not get a distinct identity.");
+        Require(await Controller(db, "student-a").DeleteProfile(created.ProfileKey, 1, true) is RedirectToActionResult && await db.StudentProfiles.AsNoTracking().AnyAsync(x => x.UserId == "student-a"), "Old deletion removed a recreated profile.");
+        var oldSave = Controller(db, "student-a");
+        Require(await oldSave.Profile(new StudentProfileInput { DisplayName = "Stale old profile", ExpectedProfileKey = created.ProfileKey, ExpectedRevision = 1 }) is ViewResult && !oldSave.ModelState.IsValid, "Old form modified a recreated profile.");
+        Require(Attribute.IsDefined(typeof(StudentController).GetMethod("DeleteProfile")!, typeof(ValidateAntiForgeryTokenAttribute)), "Profile deletion antiforgery declaration missing.");
+    }
+}
 static async Task ProfileIsOwned()
 {
     var (connection, db) = await Setup();
@@ -1078,30 +1116,39 @@ static async Task BookingMessagePrivacy()
         var owner = AsUser(db, "student-a", AppRoles.Student);
         var tutor = AsUser(db, "student-b", AppRoles.Tutor);
         var outsider = AsUser(db, "student-c", AppRoles.Student);
-        Require(await outsider.Thread(booking.Id) is NotFoundResult && await outsider.Send(booking.Id, "Other fictional text") is NotFoundResult, "Outsider accessed a session thread.");
+        Require(await outsider.Thread(booking.Id) is NotFoundResult && await outsider.Send(booking.Id, 1, "Other fictional text") is NotFoundResult, "Outsider accessed a session thread.");
         await db.Database.ExecuteSqlRawAsync("CREATE TRIGGER FailBookingMessageNotice BEFORE INSERT ON UserNotifications BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END;");
         var noticeFailure = false;
-        try { await owner.Send(booking.Id, "Rollback fictional text"); }
+        try { await owner.Send(booking.Id, 1, "Rollback fictional text"); }
         catch (DbUpdateException) { noticeFailure = true; }
         db.ChangeTracker.Clear();
         Require(noticeFailure && !await db.BookingMessages.AsNoTracking().AnyAsync() && !await db.UserNotifications.AsNoTracking().AnyAsync(), "Message was committed despite notice failure.");
         await db.Database.ExecuteSqlRawAsync("DROP TRIGGER FailBookingMessageNotice;");
-        Require(await owner.Send(booking.Id, " Fictional message ") is RedirectToActionResult, "Participant could not send.");
+        Require(await owner.Send(booking.Id, 1, " Fictional message ") is RedirectToActionResult, "Participant could not send.");
         var sent = await db.BookingMessages.AsNoTracking().SingleAsync();
         Require(sent.SenderUserId == "student-a" && sent.Body == "Fictional message", "Sender or text was incorrect.");
         var tutorNotice = await db.UserNotifications.AsNoTracking().SingleAsync();
         Require(tutorNotice.RecipientUserId == "student-b" && tutorNotice.Target == NotificationTarget.TutorBookings && !tutorNotice.Message.Contains(sent.Body), "Notice recipient, target or privacy was wrong.");
-        Require(await tutor.Send(booking.Id, "Tutor fictional reply") is RedirectToActionResult, "Tutor could not send.");
+        Require(await tutor.Send(booking.Id, 1, "Tutor fictional reply") is RedirectToActionResult, "Tutor could not send.");
         Require(await db.UserNotifications.AsNoTracking().AnyAsync(x => x.RecipientUserId == "student-a" && x.Target == NotificationTarget.StudentBookings && !x.Message.Contains("Tutor fictional reply")), "Student notice missing or included message text.");
         var thread = (await tutor.Thread(booking.Id) as ViewResult)?.Model as BookingConversationPage;
         Require(thread is not null && thread.Messages.Count == 2 && thread.Messages.Any(x => x.Id == sent.Id), "Tutor could not read accepted session message.");
         Require(await tutor.Delete(sent.Id, true) is NotFoundResult && await owner.Delete(sent.Id, false) is BadRequestResult, "Sender deletion protections failed.");
+        var reschedule = new RescheduleInput { Id = booking.Id, ExpectedStatus = BookingStatus.Accepted, ExpectedStartUnixSeconds = booking.StartUnixSeconds, ExpectedDurationMinutes = booking.DurationMinutes, StartUtc = DateTime.UtcNow.AddDays(2).ToString("yyyy-MM-dd'T'HH:mm", System.Globalization.CultureInfo.InvariantCulture), DurationMinutes = 30 };
+        Require(await Bookings(db, "student-a", AppRoles.Student).Reschedule(reschedule) is RedirectToActionResult, "Reschedule failed.");
+        var updated = await db.BookingRequests.AsNoTracking().SingleAsync(x => x.Id == booking.Id);
+        Require(updated.ConversationVersion == 2 && updated.Status == BookingStatus.Pending && await owner.Thread(booking.Id) is NotFoundResult, "Reschedule did not close and rotate the thread.");
+        await Bookings(db, "student-b", AppRoles.Tutor).Respond(booking.Id, BookingStatus.Accepted, updated.StartUnixSeconds, updated.DurationMinutes);
+        var newThread = (await tutor.Thread(booking.Id) as ViewResult)?.Model as BookingConversationPage;
+        Require(newThread is not null && newThread.ConversationVersion == 2 && newThread.Messages.Count == 0, "Earlier conversation was visible after reacceptance.");
+        Require(await owner.Send(booking.Id, 1, "Stale fictional text") is NotFoundResult, "Old form sent to the new conversation.");
+        Require(await owner.Send(booking.Id, 2, "New fictional text") is RedirectToActionResult, "New conversation did not accept a message.");
         await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Cancelled));
-        Require(await tutor.Thread(booking.Id) is NotFoundResult && await owner.Send(booking.Id, "After cancel") is NotFoundResult, "Closed session allowed thread access or send.");
+        Require(await tutor.Thread(booking.Id) is NotFoundResult && await owner.Send(booking.Id, 2, "After cancel") is NotFoundResult, "Closed session allowed thread access or send.");
         await db.UserRoles.Where(x => x.UserId == "student-a" && x.RoleId == "bm-student").ExecuteDeleteAsync();
         var retained = (await owner.MySent() as ViewResult)?.Model as OwnBookingMessagesPage;
-        Require(retained is not null && retained.Messages.Count == 1, "Sender could not find retained messages after role removal.");
-        Require(await owner.Delete(sent.Id, true) is RedirectToActionResult && !await db.BookingMessages.AsNoTracking().AnyAsync(x => x.Id == sent.Id) && await db.UserNotifications.CountAsync() == 2, "Sender could not delete retained message or notices were unexpectedly deleted.");
+        Require(retained is not null && retained.Messages.Count == 2, "Sender could not find retained messages after role removal.");
+        Require(await owner.Delete(sent.Id, true) is RedirectToActionResult && !await db.BookingMessages.AsNoTracking().AnyAsync(x => x.Id == sent.Id) && await db.UserNotifications.CountAsync() == 5, "Sender could not delete retained message or notices were unexpectedly deleted.");
         Require(Attribute.IsDefined(typeof(BookingMessagesController).GetMethod("Send")!, typeof(ValidateAntiForgeryTokenAttribute)) && Attribute.IsDefined(typeof(BookingMessagesController).GetMethod("Delete")!, typeof(ValidateAntiForgeryTokenAttribute)), "Message antiforgery declaration missing.");
     }
 }
