@@ -42,7 +42,7 @@ public class AdminController(ApplicationDbContext db, UserManager<ApplicationUse
         var actor = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (actor is null) return Forbid();
         // Admin elevation and role removal are deliberately not supported by this action.
-        if (!ModelState.IsValid || string.IsNullOrWhiteSpace(input.UserId) || input.UserId.Length > 450 || (input.Role != AppRoles.Tutor && input.Role != AppRoles.Alumni)) return BadRequest();
+        if (!ModelState.IsValid || !input.Confirm || string.IsNullOrWhiteSpace(input.UserId) || input.UserId.Length > 450 || (input.Role != AppRoles.Tutor && input.Role != AppRoles.Alumni)) return BadRequest();
         if (!await roles.RoleExistsAsync(input.Role)) { TempData["Notice"] = "The role is unavailable."; return RedirectToAction(nameof(Index)); }
         await using var tx = await db.Database.BeginTransactionAsync();
         // The INSERT rechecks confirmation and the exact permitted role in the database;
@@ -146,11 +146,11 @@ public class AdminController(ApplicationDbContext db, UserManager<ApplicationUse
         TempData["Notice"] = approve.Value ? "The fictional sandbox planning rate was approved. No payment was created." : "The sandbox planning rate was revoked. No payment was changed.";
         return RedirectToAction(nameof(Index));
     }
-    [HttpPost, ValidateAntiForgeryToken] public async Task<IActionResult> SetAlumniVerification(string userId, bool verified)
+    [HttpPost, ValidateAntiForgeryToken] public async Task<IActionResult> SetAlumniVerification(string userId, bool verified, bool confirm)
     {
         var actor = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (actor is null) return Forbid();
-        if (!ModelState.IsValid || string.IsNullOrWhiteSpace(userId) || userId.Length > 450) return BadRequest();
+        if (!ModelState.IsValid || !confirm || string.IsNullOrWhiteSpace(userId) || userId.Length > 450) return BadRequest();
         if (verified && actor == userId) return Forbid();
         await using var transaction = await db.Database.BeginTransactionAsync();
         var candidates = db.AlumniProfiles.Where(x => x.UserId == userId && x.IsVerifiedByAdmin != verified);

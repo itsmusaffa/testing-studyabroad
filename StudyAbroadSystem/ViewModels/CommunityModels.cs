@@ -25,6 +25,7 @@ public class RoleGrantInput
 {
     [Required, StringLength(450)] public string UserId { get; set; } = "";
     [Required, StringLength(20)] public string Role { get; set; } = "";
+    public bool Confirm { get; set; }
 }
 public class TutorProfileInput
 {

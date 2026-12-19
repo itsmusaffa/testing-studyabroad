@@ -532,15 +532,16 @@ static async Task AdminGrantIsAudited()
     Require((await users.CreateAsync(target, "LongSynthetic1!Password")).Succeeded, "Target creation failed.");
     var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "synthetic-admin"), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test")) };
     var controller = new AdminController(db, users, roles) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
-    Require(await controller.GrantRole(new RoleGrantInput { UserId = target.Id, Role = AppRoles.Admin }) is BadRequestResult, "Admin elevation was accepted.");
-    Require(await controller.GrantRole(new RoleGrantInput { UserId = target.Id, Role = AppRoles.Tutor }) is RedirectToActionResult && !await users.IsInRoleAsync(target, AppRoles.Tutor) && !await db.AdminAuditEntries.AnyAsync(), "Unconfirmed account received a role or audit.");
+    Require(await controller.GrantRole(new RoleGrantInput { UserId = target.Id, Role = AppRoles.Admin, Confirm = true }) is BadRequestResult, "Admin elevation was accepted.");
+    Require(await controller.GrantRole(new RoleGrantInput { UserId = target.Id, Role = AppRoles.Tutor }) is BadRequestResult && !await db.AdminAuditEntries.AnyAsync(), "Unconfirmed role grant was accepted or audited.");
+    Require(await controller.GrantRole(new RoleGrantInput { UserId = target.Id, Role = AppRoles.Tutor, Confirm = true }) is RedirectToActionResult && !await users.IsInRoleAsync(target, AppRoles.Tutor) && !await db.AdminAuditEntries.AnyAsync(), "Unconfirmed account received a role or audit.");
     Require((await users.ConfirmEmailAsync(target, await users.GenerateEmailConfirmationTokenAsync(target))).Succeeded, "Synthetic confirmation failed.");
     var previousStamp = await users.GetSecurityStampAsync(target);
-    Require(await controller.GrantRole(new RoleGrantInput { UserId = target.Id, Role = AppRoles.Tutor }) is RedirectToActionResult, "Grant failed.");
+    Require(await controller.GrantRole(new RoleGrantInput { UserId = target.Id, Role = AppRoles.Tutor, Confirm = true }) is RedirectToActionResult, "Grant failed.");
     Require(await users.IsInRoleAsync(target, AppRoles.Tutor), "Tutor role was not assigned.");
     var currentStamp = await users.GetSecurityStampAsync(target);
     Require(currentStamp != previousStamp, "Grant did not rotate the security stamp.");
-    Require(await controller.GrantRole(new RoleGrantInput { UserId = target.Id, Role = AppRoles.Tutor }) is RedirectToActionResult && await users.GetSecurityStampAsync(target) == currentStamp, "Duplicate grant rotated stamp.");
+    Require(await controller.GrantRole(new RoleGrantInput { UserId = target.Id, Role = AppRoles.Tutor, Confirm = true }) is RedirectToActionResult && await users.GetSecurityStampAsync(target) == currentStamp, "Duplicate grant rotated stamp.");
     Require(await db.AdminAuditEntries.CountAsync(x => x.ActorUserId == "synthetic-admin" && x.TargetUserId == target.Id && x.Action == "Grant:Tutor") == 1, "Grant audit was not written exactly once.");
 }
 static async Task AdminRoleRemoval()
@@ -1155,17 +1156,18 @@ static async Task AlumniVerificationIsAudited()
     db.AlumniProfiles.Add(new AlumniProfile { UserId = target.Id, DisplayName = "Fictional alumni" }); await db.SaveChangesAsync();
     var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "other-admin"), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test")) };
     var controller = new AdminController(db, users, roles) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
-    Require(await controller.SetAlumniVerification(target.Id, true) is RedirectToActionResult, "Administrator verification did not redirect.");
+    Require(await controller.SetAlumniVerification(target.Id, true, false) is BadRequestResult && !await db.AdminAuditEntries.AnyAsync() && !(await db.AlumniProfiles.AsNoTracking().SingleAsync()).IsVerifiedByAdmin, "Verification without confirmation was accepted or audited.");
+    Require(await controller.SetAlumniVerification(target.Id, true, true) is RedirectToActionResult, "Administrator verification did not redirect.");
     Require((await db.AlumniProfiles.AsNoTracking().SingleAsync()).IsVerifiedByAdmin, "Verification was not stored.");
     Require(await db.AdminAuditEntries.CountAsync(x => x.TargetUserId == target.Id && x.Action == "AlumniVerified") == 1, "Verification audit was not recorded.");
     Require(await db.UserNotifications.CountAsync(x => x.RecipientUserId == target.Id && x.Target == NotificationTarget.AlumniProfile) == 1, "Verification notice was not recorded.");
-    Require(await controller.SetAlumniVerification(target.Id, true) is RedirectToActionResult && await db.AdminAuditEntries.CountAsync() == 1 && await db.UserNotifications.CountAsync() == 1, "Repeated verification created duplicate audit or notification.");
+    Require(await controller.SetAlumniVerification(target.Id, true, true) is RedirectToActionResult && await db.AdminAuditEntries.CountAsync() == 1 && await db.UserNotifications.CountAsync() == 1, "Repeated verification created duplicate audit or notification.");
     Require((await users.RemoveFromRoleAsync(target, AppRoles.Alumni)).Succeeded, "Synthetic role removal failed.");
-    Require(await controller.SetAlumniVerification(target.Id, false) is RedirectToActionResult && !(await db.AlumniProfiles.AsNoTracking().SingleAsync()).IsVerifiedByAdmin, "Badge could not be removed from ineligible alumni.");
-    Require(await controller.SetAlumniVerification(target.Id, true) is RedirectToActionResult && !(await db.AlumniProfiles.AsNoTracking().SingleAsync()).IsVerifiedByAdmin, "Removed role was verified.");
+    Require(await controller.SetAlumniVerification(target.Id, false, true) is RedirectToActionResult && !(await db.AlumniProfiles.AsNoTracking().SingleAsync()).IsVerifiedByAdmin, "Badge could not be removed from ineligible alumni.");
+    Require(await controller.SetAlumniVerification(target.Id, true, true) is RedirectToActionResult && !(await db.AlumniProfiles.AsNoTracking().SingleAsync()).IsVerifiedByAdmin, "Removed role was verified.");
     Require(await db.AdminAuditEntries.CountAsync() == 2 && await db.UserNotifications.CountAsync() == 2, "Rejected or repeated verification created audit/notification.");
     context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, target.Id), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test"));
-    Require(await controller.SetAlumniVerification(target.Id, true) is ForbidResult, "Self-verification was allowed.");
+    Require(await controller.SetAlumniVerification(target.Id, true, true) is ForbidResult, "Self-verification was allowed.");
 }
 static DocumentsController Documents(ApplicationDbContext db, string id)
 {
