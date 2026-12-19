@@ -1105,6 +1105,15 @@ static async Task RetainedMessagesArePrivate()
         Require(firstPage is not null && firstPage.Messages.Count == 100 && firstPage.NextBeforeId.HasValue && firstPage.Messages.All(x => x.SenderUserId == "student-a" && x.ConnectRequestId == closed.Id), "Retained messages leaked or pagination failed.");
         var older = (await owner.Index(firstPage!.NextBeforeId) as ViewResult)?.Model as RetainedMessagePage;
         Require(older is not null && older.Messages.Count == 2 && !older.NextBeforeId.HasValue, "Older retained messages were not available.");
+        var download = await owner.Download() as FileContentResult;
+        var text = download is null ? "" : System.Text.Encoding.UTF8.GetString(download.FileContents);
+        Require(download is not null && download.FileDownloadName == "fictional-retained-sent-messages.txt" && text.Contains("Fictional retained 101\n") && !text.Contains("Fictional retained 1\n") && !text.Contains("Other participant's fictional text") && !text.Contains("Active fictional message"), "Retained export violated ownership, status or page bounds.");
+        var olderDownload = await owner.Download(firstPage.NextBeforeId) as FileContentResult;
+        var olderText = olderDownload is null ? "" : System.Text.Encoding.UTF8.GetString(olderDownload.FileContents);
+        Require(olderText.Contains("Fictional retained 0\n") && olderText.Contains("Fictional retained 1\n") && !olderText.Contains("Fictional retained 2\n"), "Retained export ignored the page cursor.");
+        var outsiderDownload = await AsUser(db, "student-c").Download() as FileContentResult;
+        Require(outsiderDownload is not null && !System.Text.Encoding.UTF8.GetString(outsiderDownload.FileContents).Contains("Fictional retained"), "Outsider downloaded another sender's messages.");
+        Require(await owner.Download(0) is BadRequestResult, "Invalid download cursor was accepted.");
         Require(await owner.Index(0) is BadRequestResult, "Invalid retained cursor was accepted.");
         Require(await owner.Delete(other.Id, true) is NotFoundResult, "One participant deleted another sender's retained message.");
         Require(await AsUser(db, "student-c").Delete(firstPage.Messages[0].Id, true) is NotFoundResult, "Outsider deleted retained message.");

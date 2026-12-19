@@ -18,5 +18,6 @@
             </details>
         </div></article>
     }
-    <p class="muted">Showing at most 100 sent messages per page. Messages from accepted connections are managed in their conversations.</p>
+    <p><a asp-action="Download" asp-route-beforeId="@Model.BeforeId">Download this page of your sent messages as text</a></p>
+    <p class="muted">Each download contains at most 100 currently retained sent messages for this page, newest first. The contents may change if messages are deleted or connection status changes between viewing and downloading. Downloaded copies remain on your device; protect them appropriately. Messages from accepted connections are managed in their conversations.</p>
 </section>
