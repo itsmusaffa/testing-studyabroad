@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using StudyAbroadSystem.Data;
 using StudyAbroadSystem.Models;
+using StudyAbroadSystem.Services;
 using StudyAbroadSystem.ViewModels;
 namespace StudyAbroadSystem.Controllers;
 
@@ -41,6 +42,23 @@ public class BookingsController(ApplicationDbContext db) : Controller
     {
         var id = CurrentUserId; if (id is null) return Forbid();
         return View(await db.BookingRequests.AsNoTracking().Where(x => x.StudentUserId == id).Include(x => x.Tutor).OrderByDescending(x => x.Id).Take(100).ToListAsync());
+    }
+    [HttpGet, Authorize(Roles = AppRoles.Student)] public async Task<IActionResult> SandboxQuote(int id)
+    {
+        var userId = CurrentUserId; if (userId is null) return Forbid();
+        if (!ModelState.IsValid || id < 1) return BadRequest();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var booking = await db.BookingRequests.AsNoTracking().Where(x => x.Id == id && x.StudentUserId == userId && x.Status == BookingStatus.Accepted && x.StartUnixSeconds > now)
+            .Select(x => new { x.Id, x.TutorUserId, x.StartUnixSeconds, x.DurationMinutes }).SingleOrDefaultAsync();
+        if (booking is null) return NotFound();
+        // Recheck current role and confirmation; an old approval is not sufficient by itself.
+        var eligible = await db.TutorProfiles.AsNoTracking().AnyAsync(x => x.UserId == booking.TutorUserId && x.User.EmailConfirmed &&
+            db.UserRoles.Any(ur => ur.UserId == x.UserId && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Tutor)));
+        var rate = eligible ? await db.TutorRateDecisions.AsNoTracking().Where(x => x.TutorUserId == booking.TutorUserId)
+            .OrderByDescending(x => x.Id).Select(x => x.HourlyRateBdt).FirstOrDefaultAsync() : null;
+        return View(new SandboxQuotePage { BookingId = booking.Id, StartUnixSeconds = booking.StartUnixSeconds,
+            DurationMinutes = booking.DurationMinutes, HourlyRateBdt = rate,
+            TotalPaisa = rate.HasValue ? SandboxQuoteCalculator.TotalPaisa(rate.Value, booking.DurationMinutes) : null });
     }
     [HttpGet, Authorize(Roles = AppRoles.Tutor)] public async Task<IActionResult> Inbox()
     {

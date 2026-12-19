@@ -11,6 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 using StudyAbroadSystem.Controllers;
 using StudyAbroadSystem.Data;
 using StudyAbroadSystem.Models;
+using StudyAbroadSystem.Services;
 using StudyAbroadSystem.ViewModels;
 
 var failures = new List<string>();
@@ -35,6 +36,7 @@ await Run("alumni connection is owner-scoped and state-checked", AlumniConnectio
 await Run("hidden alumni profiles do not appear in the directory", HiddenAlumniAreNotDiscoverable);
 await Run("admin role grant is restricted and audited", AdminGrantIsAudited);
 await Run("sandbox tutor rate decisions require eligible tutor and current version", TutorRateApproval);
+await Run("fictional sandbox estimates use current approved rates and booking ownership", SandboxQuotesAreScoped);
 await Run("local FAQ returns no invented answer for unknown search", FaqUnknownReturnsEmpty);
 await Run("booking state changes require the owning tutor", BookingOwnerAndState);
 await Run("overlapping tutor bookings cannot both be accepted", BookingRejectsOverlap);
@@ -437,6 +439,40 @@ static async Task TutorRateApproval()
     var decisions = await db.TutorRateDecisions.AsNoTracking().OrderBy(x => x.Id).ToListAsync();
     Require(decisions.Count == 2 && decisions[1].HourlyRateBdt == null, "Revocation was not recorded.");
     Require(await db.AdminAuditEntries.CountAsync(x => x.TargetUserId == tutor.Id && (x.Action == "TutorRateApproved" || x.Action == "TutorRateRevoked")) == 2, "Rate decisions were not audited.");
+}
+static async Task SandboxQuotesAreScoped()
+{
+    Require(SandboxQuoteCalculator.TotalPaisa(1, 1) == 2, "Fractional paisa was not rounded half up.");
+    Require(SandboxQuoteCalculator.TotalPaisa(3, 1) == 5, "Exact paisa calculation is wrong.");
+    Require(SandboxQuoteCalculator.TotalPaisa(1_000_000, 1440) == 2_400_000_000L, "Large amount overflowed or was miscalculated.");
+    var invalidRejected = false;
+    try { SandboxQuoteCalculator.TotalPaisa(0, 60); } catch (ArgumentOutOfRangeException) { invalidRejected = true; }
+    Require(invalidRejected, "Invalid rate was accepted by calculator.");
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var tutor = await db.Users.SingleAsync(x => x.Id == "student-b"); tutor.EmailConfirmed = true;
+        db.TutorProfiles.Add(new TutorProfile { UserId = tutor.Id, DisplayName = "Fictional tutor", HourlyRateBdt = 999 });
+        db.Roles.Add(new IdentityRole { Id = "fictional-tutor-role", Name = AppRoles.Tutor, NormalizedName = "TUTOR" });
+        db.UserRoles.Add(new IdentityUserRole<string> { UserId = tutor.Id, RoleId = "fictional-tutor-role" });
+        await db.SaveChangesAsync();
+        var booking = new BookingRequest { StudentUserId = "student-a", TutorUserId = tutor.Id, Status = BookingStatus.Accepted, StartUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 7200, DurationMinutes = 30 };
+        db.BookingRequests.Add(booking); await db.SaveChangesAsync();
+        var owner = Bookings(db, "student-a", AppRoles.Student);
+        Require(await Bookings(db, "student-b", AppRoles.Student).SandboxQuote(booking.Id) is NotFoundResult, "Another user accessed the estimate.");
+        var absent = (await owner.SandboxQuote(booking.Id) as ViewResult)?.Model as SandboxQuotePage;
+        Require(absent is not null && absent.TotalPaisa is null, "Self-reported rate was treated as approved.");
+        db.TutorRateDecisions.Add(new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = 500 });
+        await db.SaveChangesAsync();
+        var quote = (await owner.SandboxQuote(booking.Id) as ViewResult)?.Model as SandboxQuotePage;
+        Require(quote is not null && quote.HourlyRateBdt == 500 && quote.TotalPaisa == 25000, "Approved rate or duration calculation was not used.");
+        db.TutorRateDecisions.Add(new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = null });
+        await db.SaveChangesAsync();
+        var revoked = (await owner.SandboxQuote(booking.Id) as ViewResult)?.Model as SandboxQuotePage;
+        Require(revoked is not null && revoked.TotalPaisa is null, "Revoked rate was used.");
+        await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Pending));
+        Require(await owner.SandboxQuote(booking.Id) is NotFoundResult, "A pending booking received an estimate.");
+    }
 }
 static Task FaqUnknownReturnsEmpty()
 {
