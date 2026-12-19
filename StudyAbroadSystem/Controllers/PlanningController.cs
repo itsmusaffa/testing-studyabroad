@@ -45,6 +45,37 @@ public class PlanningController(ApplicationDbContext db) : Controller
         return RedirectToAction(nameof(Index));
     }
 
+    [HttpGet] public async Task<IActionResult> Edit(int id)
+    {
+        var userId = CurrentUserId;
+        if (userId is null) return Forbid();
+        var entry = await db.PlanningEntries.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.UserId == userId);
+        if (entry is null) return NotFound();
+        return View(new PlanningEditInput { Id = entry.Id, Title = entry.Title, Notes = entry.Notes, Category = entry.Category });
+    }
+
+    [HttpPost, ValidateAntiForgeryToken]
+    public async Task<IActionResult> Edit(PlanningEditInput input)
+    {
+        var userId = CurrentUserId;
+        if (userId is null) return Forbid();
+        var entry = await db.PlanningEntries.SingleOrDefaultAsync(x => x.Id == input.Id && x.UserId == userId);
+        if (entry is null) return NotFound();
+        input.Title = input.Title?.Trim() ?? "";
+        input.Notes = string.IsNullOrWhiteSpace(input.Notes) ? null : input.Notes.Trim();
+        if (input.Title.Length is 0 or > 150) ModelState.AddModelError(nameof(input.Title), "Enter a title of up to 150 characters.");
+        if (input.Notes?.Length > 1000) ModelState.AddModelError(nameof(input.Notes), "Notes must be no more than 1,000 characters.");
+        if (!input.Category.HasValue || !Enum.IsDefined(input.Category.Value)) ModelState.AddModelError(nameof(input.Category), "Choose a valid category.");
+        if (!ModelState.IsValid) return View(input);
+        entry.Title = input.Title;
+        entry.Notes = input.Notes;
+        entry.Category = input.Category!.Value;
+        entry.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync();
+        TempData["Notice"] = "Your planning item was updated.";
+        return RedirectToAction(nameof(Index));
+    }
+
     [HttpPost, ValidateAntiForgeryToken]
     public async Task<IActionResult> SetStatus(int id, PlanningStatus status)
     {

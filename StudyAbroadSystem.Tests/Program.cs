@@ -50,6 +50,7 @@ await Run("dashboard counts only the current student's records", DashboardIsOwne
 await Run("scholarship discovery filters sample records", ScholarshipDiscoveryFilters);
 await Run("planning category filters preserve owner isolation", PlanningCategoryFilter);
 await Run("programme discovery combines search, destination and level filters", ProgrammeDiscoveryFilters);
+await Run("planning edit enforces ownership and validates input", PlanningEditOwnership);
 Console.WriteLine($"{total - failures.Count}/{total} checks passed.");
 if (failures.Count > 0) { foreach (var failure in failures) Console.Error.WriteLine(failure); return 1; }
 return 0;
@@ -751,6 +752,32 @@ static async Task ProgrammeDiscoveryFilters()
         var empty = await controller.Programmes("computing", university.CountryId + 1, null) as ViewResult;
         Require(empty?.Model is IReadOnlyList<Programme> noMatches && noMatches.Count == 0, "Destination filter failed.");
         Require(await controller.Programmes(null, null, new string('x', 81)) is BadRequestResult, "Oversized level must be rejected.");
+    }
+}
+
+static async Task PlanningEditOwnership()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        var entry = new PlanningEntry { UserId = "student-a", Title = "Sample", Category = PlanningCategory.Eligibility };
+        db.PlanningEntries.Add(entry);
+        await db.SaveChangesAsync();
+        static PlanningController AsUser(ApplicationDbContext database, string id)
+        {
+            var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, AppRoles.Student)], "test")) };
+            return new PlanningController(database) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+        }
+        var outsider = AsUser(db, "student-b");
+        Require(await outsider.Edit(entry.Id) is NotFoundResult, "Another user could read the edit form.");
+        Require(await outsider.Edit(new PlanningEditInput { Id = entry.Id, Title = "Changed", Category = PlanningCategory.SopReview }) is NotFoundResult, "Another user could edit the record.");
+        var owner = AsUser(db, "student-a");
+        Require(await owner.Edit(new PlanningEditInput { Id = entry.Id, Title = " ", Category = PlanningCategory.SopReview }) is ViewResult, "Blank title was accepted.");
+        owner.ModelState.Clear();
+        Require(await owner.Edit(new PlanningEditInput { Id = entry.Id, Title = " Updated ", Category = PlanningCategory.SopReview, Notes = " Note " }) is RedirectToActionResult, "Owner update failed.");
+        var updated = await db.PlanningEntries.AsNoTracking().SingleAsync();
+        Require(updated.UserId == "student-a" && updated.Title == "Updated" && updated.Notes == "Note" && updated.Category == PlanningCategory.SopReview, "Owner update is incorrect.");
+        Require(Attribute.IsDefined(typeof(PlanningController).GetMethod("Edit", [typeof(PlanningEditInput)])!, typeof(ValidateAntiForgeryTokenAttribute)), "Edit POST has no antiforgery declaration.");
     }
 }
 

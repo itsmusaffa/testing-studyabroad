@@ -1,0 +1,7 @@
+@model PlanningEditInput
+@{ ViewData["Title"] = "Edit planning item"; }
+<section class="auth-section"><div class="auth-card"><h1>Edit your <em>reminder.</em></h1><p>Personal notes only. Do not enter sensitive documents or confidential information. Nothing is submitted to an institution.</p>
+<form asp-action="Edit" method="post"><div asp-validation-summary="All" class="validation" role="alert"></div><input asp-for="Id" type="hidden" />
+<label asp-for="Title"></label><input asp-for="Title" maxlength="150" />
+<label asp-for="Category"></label><select asp-for="Category"><option value="">Choose a category</option><option value="1">Application</option><option value="2">Document metadata</option><option value="3">Test preparation</option><option value="4">SOP review</option><option value="5">Eligibility research</option></select>
+<label asp-for="Notes">Notes (optional)</label><textarea asp-for="Notes" maxlength="1000" rows="5"></textarea><button class="button full" type="submit">Save reminder</button></form><p><a asp-action="Index">Back to planning</a></p></div></section>
