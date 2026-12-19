@@ -33,15 +33,17 @@ public sealed class SandboxOrderValidator : IDisposable
             "&store_passwd=" + Uri.EscapeDataString(storePassword) + "&format=json&v=1";
         try
         {
-            using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(10));
+            using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             // Redirects are not followed by the default handler; no alternate provider host is accepted.
             if (response.StatusCode != HttpStatusCode.OK || response.Content.Headers.ContentLength > MaxResponseBytes) return SandboxValidationResult.Unavailable;
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
             var bytes = new byte[MaxResponseBytes + 1];
             var total = 0;
             while (total < bytes.Length)
             {
-                var read = await stream.ReadAsync(bytes.AsMemory(total, bytes.Length - total), cancellationToken);
+                var read = await stream.ReadAsync(bytes.AsMemory(total, bytes.Length - total), deadline.Token);
                 if (read == 0) break;
                 total += read;
             }

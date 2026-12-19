@@ -39,6 +39,7 @@ await Run("sandbox tutor rate decisions require eligible tutor and current versi
 await Run("fictional sandbox estimates use current approved rates and booking ownership", SandboxQuotesAreScoped);
 await Run("sandbox validation rejects untrusted or inconsistent provider responses", SandboxValidationIsFailClosed);
 await Run("sandbox snapshots derive amount from current owned booking and approved rate", SandboxPriceSnapshotsAreScoped);
+await Run("sandbox session client rejects unsafe redirects and ambiguous responses", SandboxSessionIsFailClosed);
 await Run("local FAQ returns no invented answer for unknown search", FaqUnknownReturnsEmpty);
 await Run("booking state changes require the owning tutor", BookingOwnerAndState);
 await Run("overlapping tutor bookings cannot both be accepted", BookingRejectsOverlap);
@@ -537,6 +538,37 @@ static async Task SandboxValidationIsFailClosed()
     Require(await Validate() == SandboxValidationResult.Unavailable, "Redirect was accepted.");
     var calls = handler.Calls;
     Require(await validator.ValidateAsync("synthetic-store", "synthetic-secret", "../invalid", "SYNTHETIC-TXN", 1234) == SandboxValidationResult.Rejected && handler.Calls == calls, "Invalid ID caused a request.");
+}
+static async Task SandboxSessionIsFailClosed()
+{
+    const string ok = "{\"status\":\"SUCCESS\",\"sessionkey\":\"SYNTHETICSESSION\",\"GatewayPageURL\":\"https://sandbox.sslcommerz.com/EasyCheckOut/synthetic\"}";
+    var handler = new SyntheticSessionHandler { Body = ok };
+    using var client = new SandboxSessionClient(handler);
+    var snapshot = new SandboxPriceSnapshot { AmountPaisa = 1234 };
+    var origin = new Uri("https://fictional.example.invalid/");
+    async Task<SandboxSessionResult> Create() => await client.CreateAsync("synthetic-store", "synthetic-secret", origin, snapshot, "SYNTHETIC-TXN");
+    var result = await Create();
+    Require(result.Outcome == SandboxSessionOutcome.ReadyForSandboxRedirect && result.GatewayUrl?.Host == "sandbox.sslcommerz.com", "Synthetic sandbox session was not parsed.");
+    Require(handler.Host == "sandbox.sslcommerz.com" && handler.Path == "/gwprocess/v4/api.php" && handler.Method == "POST", "Client did not use the fixed sandbox POST endpoint.");
+    Require(handler.Amount == "12.34" && handler.Currency == "BDT" && handler.Callback == "https://fictional.example.invalid/SandboxPayments/Ipn", "Server amount, currency or configured callback was wrong.");
+    Require(!result.ToString().Contains("synthetic", StringComparison.OrdinalIgnoreCase), "Result string exposed a gateway URL.");
+    handler.Body = ok.Replace("sandbox.sslcommerz.com/EasyCheckOut/synthetic", "sandbox.sslcommerz.com.attacker.invalid/fake");
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Lookalike redirect host was accepted.");
+    handler.Body = ok.Replace("https://sandbox.sslcommerz.com", "http://sandbox.sslcommerz.com");
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Insecure redirect was accepted.");
+    handler.Body = ok.Replace("https://sandbox.sslcommerz.com", "https://user@sandbox.sslcommerz.com");
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Redirect userinfo was accepted.");
+    handler.Body = ok.Replace("\"status\":\"SUCCESS\"", "\"status\":\"SUCCESS\",\"status\":\"SUCCESS\"");
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Duplicate JSON property was accepted.");
+    handler.Body = "invalid json";
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Malformed response was accepted.");
+    handler.Body = new string('x', 65537);
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Oversized response was accepted.");
+    handler.Body = ok; handler.StatusCode = System.Net.HttpStatusCode.Redirect;
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "HTTP redirect was accepted.");
+    var calls = handler.Calls;
+    Require((await client.CreateAsync("synthetic-store", "synthetic-secret", new Uri("http://localhost/"), snapshot, "SYNTHETIC-TXN")).Outcome == SandboxSessionOutcome.RejectedInput && handler.Calls == calls, "Unsafe callback origin was accepted.");
+    Require((await client.CreateAsync("synthetic-store", "synthetic-secret", origin, new SandboxPriceSnapshot { AmountPaisa = 999 }, "SYNTHETIC-TXN")).Outcome == SandboxSessionOutcome.RejectedInput && handler.Calls == calls, "Out-of-range amount was sent.");
 }
 static Task FaqUnknownReturnsEmpty()
 {
@@ -1243,5 +1275,27 @@ sealed class SyntheticValidationHandler : HttpMessageHandler
         LastHost = request.RequestUri?.Host;
         LastPath = request.RequestUri?.AbsolutePath;
         return Task.FromResult(new HttpResponseMessage(StatusCode) { Content = new StringContent(Body) });
+    }
+}
+
+// Only synthetic response data and selected non-secret fields; no network calls.
+sealed class SyntheticSessionHandler : HttpMessageHandler
+{
+    public string Body { get; set; } = "";
+    public System.Net.HttpStatusCode StatusCode { get; set; } = System.Net.HttpStatusCode.OK;
+    public string? Host { get; private set; }
+    public string? Path { get; private set; }
+    public string? Method { get; private set; }
+    public string? Amount { get; private set; }
+    public string? Currency { get; private set; }
+    public string? Callback { get; private set; }
+    public int Calls { get; private set; }
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Calls++; Host = request.RequestUri?.Host; Path = request.RequestUri?.AbsolutePath; Method = request.Method.Method;
+        var encoded = await request.Content!.ReadAsStringAsync(cancellationToken);
+        var fields = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery("?" + encoded);
+        Amount = fields["total_amount"].ToString(); Currency = fields["currency"].ToString(); Callback = fields["ipn_url"].ToString();
+        return new HttpResponseMessage(StatusCode) { Content = new StringContent(Body) };
     }
 }
