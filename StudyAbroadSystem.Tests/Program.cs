@@ -62,6 +62,7 @@ await Run("tutor directory pages retain search and eligibility", TutorDirectoryP
 await Run("alumni profile defaults to private for its owner", AlumniProfileIsOwnerScoped);
 await Run("comparison includes only the current student's shortlist", ComparisonIsOwnerScoped);
 await Run("experience posts respect ownership and discoverability", ExperiencesRespectPrivacy);
+await Run("experience directory pages retain visibility filters", ExperienceDirectoryPagination);
 await Run("own experience pages expose older posts without other authors", OwnExperiencePagination);
 await Run("former alumni can privately review and delete their retained posts", RetainedExperiencePrivacy);
 await Run("admin verification requires a different confirmed alumni account", AlumniVerificationIsAudited);
@@ -1158,6 +1159,33 @@ static async Task OwnExperiencePagination()
         Require(await owner.MyPosts(0) is BadRequestResult, "Invalid cursor was accepted.");
     }
 }
+static async Task ExperienceDirectoryPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        (await db.Users.SingleAsync(x => x.Id == "student-a")).EmailConfirmed = true;
+        (await db.Users.SingleAsync(x => x.Id == "student-b")).EmailConfirmed = true;
+        db.Roles.Add(new IdentityRole { Id = "directory-alumni-role", Name = AppRoles.Alumni, NormalizedName = "ALUMNI" });
+        db.UserRoles.AddRange(new IdentityUserRole<string> { UserId = "student-a", RoleId = "directory-alumni-role" }, new IdentityUserRole<string> { UserId = "student-b", RoleId = "directory-alumni-role" });
+        db.AlumniProfiles.AddRange(new AlumniProfile { UserId = "student-a", DisplayName = "Fictional A", IsDiscoverable = true }, new AlumniProfile { UserId = "student-b", DisplayName = "Fictional B", IsDiscoverable = false });
+        await db.SaveChangesAsync();
+        for (var i = 0; i < 105; i++) db.AlumniExperiences.Add(new AlumniExperience { AuthorUserId = "student-a", Title = $"Fictional post {i}", Body = "Synthetic text" });
+        db.AlumniExperiences.Add(new AlumniExperience { AuthorUserId = "student-b", Title = "Hidden post", Body = "Synthetic text" });
+        await db.SaveChangesAsync();
+        var controller = Experiences(db, "student-b");
+        var first = (await controller.Index() as ViewResult)?.Model as ExperienceDirectoryPage;
+        Require(first is not null && first.Posts.Count == 100 && first.NextBeforeId.HasValue && first.Posts.All(x => x.AuthorUserId == "student-a"), "First directory page leaked or omitted experiences.");
+        var cursor = first!.NextBeforeId!.Value;
+        db.AlumniExperiences.Add(new AlumniExperience { AuthorUserId = "student-a", Title = "New fictional post", Body = "Synthetic text" }); await db.SaveChangesAsync();
+        var older = (await controller.Index(cursor) as ViewResult)?.Model as ExperienceDirectoryPage;
+        Require(older is not null && older.Posts.Count == 5 && !older.NextBeforeId.HasValue && older.Posts.All(x => x.AuthorUserId == "student-a" && x.Id < cursor), "Older page leaked or shifted.");
+        await db.UserRoles.Where(x => x.UserId == "student-a" && x.RoleId == "directory-alumni-role").ExecuteDeleteAsync();
+        var refreshed = (await controller.Index(cursor) as ViewResult)?.Model as ExperienceDirectoryPage;
+        Require(refreshed is not null && refreshed.Posts.Count == 0, "Removed role remained visible on an older page.");
+        Require(await controller.Index(0) is BadRequestResult, "Invalid directory cursor was accepted.");
+    }
+}
 static async Task ExperiencesRespectPrivacy()
 {
     var (connection, db) = await Setup();
@@ -1171,11 +1199,11 @@ static async Task ExperiencesRespectPrivacy()
         Require(await Experiences(db, "student-b").Create(new ExperienceInput { Title = "Fictional story", Body = "Synthetic text." }) is RedirectToActionResult, "Experience was not saved.");
         var post = await db.AlumniExperiences.SingleAsync();
         var hidden = await Experiences(db, "student-a").Index() as ViewResult;
-        Require(hidden?.Model is IReadOnlyList<AlumniExperience> invisible && invisible.Count == 0, "A private author's post was visible.");
+        Require(hidden?.Model is ExperienceDirectoryPage invisible && invisible.Posts.Count == 0, "A private author's post was visible.");
         Require(await Experiences(db, "student-a").Edit(new ExperienceInput { Id = post.Id, Title = "Other", Body = "Changed" }) is NotFoundResult, "Another user's post was editable.");
         profile.IsDiscoverable = true; await db.SaveChangesAsync();
         var shown = await Experiences(db, "student-a").Index() as ViewResult;
-        Require(shown?.Model is IReadOnlyList<AlumniExperience> visible && visible.Count == 1, "A discoverable author's post was not shown.");
+        Require(shown?.Model is ExperienceDirectoryPage visible && visible.Posts.Count == 1, "A discoverable author's post was not shown.");
         Require(await Experiences(db, "student-b").Delete(post.Id, post.UpdatedAtUtc, false) is BadRequestResult, "Post deletion did not require confirmation.");
         Require(await Experiences(db, "student-a").Delete(post.Id, post.UpdatedAtUtc, true) is NotFoundResult, "Another user could delete the post.");
         Require(await Experiences(db, "student-b").Edit(new ExperienceInput { Id = post.Id, Title = "Updated fictional story", Body = "Updated synthetic text", ExpectedUpdatedAtUtc = post.UpdatedAtUtc }) is RedirectToActionResult, "Owner could not edit the post.");
@@ -1188,7 +1216,7 @@ static async Task ExperiencesRespectPrivacy()
         Require(await Experiences(db, "student-b").Edit(new ExperienceInput { Id = post.Id, Title = "Removed role", Body = "Synthetic text", ExpectedUpdatedAtUtc = current.UpdatedAtUtc }) is ForbidResult, "Removed alumni role edited a post.");
         Require((await db.AlumniExperiences.AsNoTracking().SingleAsync()).Title == "Updated fictional story", "Removed role altered the post.");
         var removed = await Experiences(db, "student-a").Index() as ViewResult;
-        Require(removed?.Model is IReadOnlyList<AlumniExperience> afterRemoval && afterRemoval.Count == 0, "Post remained visible after role removal.");
+        Require(removed?.Model is ExperienceDirectoryPage afterRemoval && afterRemoval.Posts.Count == 0, "Post remained visible after role removal.");
         Require(await Experiences(db, "student-b").Delete(post.Id, current.UpdatedAtUtc, true) is RedirectToActionResult, "Owner could not delete current post.");
         Require(!await db.AlumniExperiences.AsNoTracking().AnyAsync(), "Post deletion failed.");
     }

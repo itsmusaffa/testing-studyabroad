@@ -12,10 +12,18 @@ namespace StudyAbroadSystem.Controllers;
 public class ExperiencesController(ApplicationDbContext db) : Controller
 {
     private string? CurrentUserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
-    [HttpGet] public async Task<IActionResult> Index() => View(await db.AlumniExperiences.AsNoTracking()
-        .Where(x => x.Author.IsDiscoverable && x.Author.User.EmailConfirmed &&
-            db.UserRoles.Any(ur => ur.UserId == x.AuthorUserId && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Alumni)))
-        .Include(x => x.Author).OrderByDescending(x => x.Id).Take(100).ToListAsync());
+    [HttpGet] public async Task<IActionResult> Index(int? beforeId = null)
+    {
+        if (!ModelState.IsValid || (beforeId.HasValue && beforeId.Value < 1)) return BadRequest();
+        var query = db.AlumniExperiences.AsNoTracking()
+            .Where(x => x.Author.IsDiscoverable && x.Author.User.EmailConfirmed &&
+                db.UserRoles.Any(ur => ur.UserId == x.AuthorUserId && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Alumni)));
+        if (beforeId.HasValue) query = query.Where(x => x.Id < beforeId.Value);
+        var posts = await query.Include(x => x.Author).OrderByDescending(x => x.Id).Take(101).ToListAsync();
+        var hasMore = posts.Count > 100;
+        if (hasMore) posts.RemoveAt(100);
+        return View(new ExperienceDirectoryPage { Posts = posts, BeforeId = beforeId, NextBeforeId = hasMore ? posts[^1].Id : null });
+    }
     [HttpGet, Authorize(Roles = AppRoles.Alumni)] public async Task<IActionResult> Create()
     {
         var id = CurrentUserId; if (id is null) return Forbid();
