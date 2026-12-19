@@ -30,6 +30,8 @@ The project contains sample catalogue browsing, country filtering, institution d
 
 The profile, shortlist, application-tracker, document metadata, planning, practice, fictional SOP draft and review, tutor, booking, alumni, experience, connection, message, notification and audit tables and account recovery fields exist only in the current EF model. **An existing database created before those models were added will not be upgraded by `EnsureCreated`.** Do not reset or overwrite it. A reviewed migration/baseline plan, backup, and separate approval are required before changing existing data.
 
+The current practice model includes a `Revision` column which existing databases do not acquire automatically; do not access older databases without a separately approved migration plan and backup.
+
 The SOP draft source stores **fictional text only**. Do not enter real statements or personal information. It does not submit drafts to institutions or provide verified evaluation. A student may explicitly invite a tutor for in-app fictional feedback and revoke access; this source is unverified and no payment or email is sent. Confirmed draft deletion removes its in-app review history but cannot remove copies, downloaded files or backups. The review table requires a separately reviewed migration for existing databases.
 
 ## Important gaps

@@ -11,8 +11,7 @@ public class PracticeInput
 public class PracticeEditInput : PracticeInput
 {
     [Range(1, int.MaxValue)] public int Id { get; set; }
-    [Required, StringLength(100)] public string ExpectedLabel { get; set; } = "";
-    [Required, Range(0, 100)] public int? ExpectedPercentage { get; set; }
+    [Range(1, int.MaxValue - 1)] public int ExpectedRevision { get; set; }
 }
 public class PracticePage
 {

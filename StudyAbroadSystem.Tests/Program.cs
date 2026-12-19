@@ -57,7 +57,7 @@ await Run("starter checklist is limited to the authenticated owner and allowed c
 await Run("booking request actions preserve their route and request view", BookingRequestActionNames);
 await Run("fictional SOP drafts are owner scoped and reject stale edits", SopDraftOwnershipAndConcurrency);
 await Run("fictional SOP export and deletion require ownership and current revision", SopExportAndDeletion);
-await Run("practice edit and delete enforce ownership and original values", PracticeEditAndDelete);
+await Run("practice edit and delete enforce ownership and revisions", PracticeEditAndDelete);
 await Run("admin audit history is paginated and restricted", AdminAuditPagination);
 await Run("fictional SOP review requires consent and current draft revision", SopReviewConsentAndRevision);
 Console.WriteLine($"{total - failures.Count}/{total} checks passed.");
@@ -932,15 +932,16 @@ static async Task PracticeEditAndDelete()
         }
         var owner = AsUser(db, "student-a"); var outsider = AsUser(db, "student-b");
         Require(await outsider.Edit(attempt.Id) is NotFoundResult, "Another user could read the record.");
-        Require(await outsider.Edit(new PracticeEditInput { Id = attempt.Id, Label = "Wrong", Percentage = 70, ExpectedLabel = "Sample", ExpectedPercentage = 50 }) is NotFoundResult, "Another user could edit the record.");
-        Require(await outsider.Delete(attempt.Id, "Sample", 50, true) is NotFoundResult, "Another user could delete the record.");
-        Require(await owner.Edit(new PracticeEditInput { Id = attempt.Id, Label = "Updated", Percentage = 70, ExpectedLabel = "Sample", ExpectedPercentage = 50 }) is RedirectToActionResult, "Owner edit failed.");
+        Require(await outsider.Edit(new PracticeEditInput { Id = attempt.Id, Label = "Wrong", Percentage = 70, ExpectedRevision = 1 }) is NotFoundResult, "Another user could edit the record.");
+        Require(await outsider.Delete(attempt.Id, 1, true) is NotFoundResult, "Another user could delete the record.");
+        Require(await owner.Edit(new PracticeEditInput { Id = attempt.Id, Label = "Updated", Percentage = 70, ExpectedRevision = 1 }) is RedirectToActionResult, "Owner edit failed.");
+        Require(await owner.Edit(new PracticeEditInput { Id = attempt.Id, Label = "Sample", Percentage = 50, ExpectedRevision = 2 }) is RedirectToActionResult, "Second edit failed.");
         owner.ModelState.Clear();
-        Require(await owner.Edit(new PracticeEditInput { Id = attempt.Id, Label = "Stale", Percentage = 10, ExpectedLabel = "Sample", ExpectedPercentage = 50 }) is ViewResult && !owner.ModelState.IsValid, "Stale edit was accepted.");
+        Require(await owner.Edit(new PracticeEditInput { Id = attempt.Id, Label = "Stale", Percentage = 10, ExpectedRevision = 1 }) is ViewResult && !owner.ModelState.IsValid, "Stale edit was accepted after values returned to their original state.");
         owner.ModelState.Clear();
-        Require(await owner.Delete(attempt.Id, "Updated", 70, false) is BadRequestResult, "Deletion without confirmation was accepted.");
-        Require(await owner.Delete(attempt.Id, "Sample", 50, true) is RedirectToActionResult && await db.PracticeAttempts.AsNoTracking().AnyAsync(x => x.Id == attempt.Id), "Stale deletion removed a record.");
-        Require(await owner.Delete(attempt.Id, "Updated", 70, true) is RedirectToActionResult && !await db.PracticeAttempts.AsNoTracking().AnyAsync(x => x.Id == attempt.Id), "Confirmed owner deletion failed.");
+        Require(await owner.Delete(attempt.Id, 3, false) is BadRequestResult, "Deletion without confirmation was accepted.");
+        Require(await owner.Delete(attempt.Id, 1, true) is RedirectToActionResult && await db.PracticeAttempts.AsNoTracking().AnyAsync(x => x.Id == attempt.Id), "Stale deletion removed a record after values returned to their original state.");
+        Require(await owner.Delete(attempt.Id, 3, true) is RedirectToActionResult && !await db.PracticeAttempts.AsNoTracking().AnyAsync(x => x.Id == attempt.Id), "Confirmed owner deletion failed.");
         Require(Attribute.IsDefined(typeof(PracticeController).GetMethod("Delete")!, typeof(ValidateAntiForgeryTokenAttribute)), "Deletion antiforgery declaration missing.");
     }
 }
