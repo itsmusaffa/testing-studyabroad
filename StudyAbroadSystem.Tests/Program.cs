@@ -44,7 +44,8 @@ await Run("comparison includes only the current student's shortlist", Comparison
 await Run("experience posts respect ownership and discoverability", ExperiencesRespectPrivacy);
 await Run("admin verification requires a different confirmed alumni account", AlumniVerificationIsAudited);
 await Run("document metadata is owner scoped and stale edits are rejected", DocumentMetadataOwnership);
-await Run("notification inbox and read action are owner scoped", NotificationsArePrivate);
+await Run("notification inbox, read and deletion are owner scoped", NotificationsArePrivate);
+await Run("notification history is owner scoped and cursor paginated", NotificationPagination);
 await Run("messages require accepted connection membership and stop after disconnect", ConversationPrivacy);
 await Run("message history pages stay scoped and stable when new messages arrive", ConversationPagination);
 await Run("dashboard counts only the current student's records", DashboardIsOwnerScoped);
@@ -610,10 +611,38 @@ static async Task NotificationsArePrivate()
         var notice = new UserNotification { RecipientUserId = "student-b", Message = "Synthetic notice", Target = NotificationTarget.StudentConnections };
         db.UserNotifications.Add(notice); await db.SaveChangesAsync();
         var otherView = await Notifications(db, "student-a").Index() as ViewResult;
-        Require(otherView?.Model is IReadOnlyList<UserNotification> list && list.Count == 0, "Another user's notices were visible.");
+        Require(otherView?.Model is NotificationPage page && page.Items.Count == 0, "Another user's notices were visible.");
         Require(await Notifications(db, "student-a").MarkRead(notice.Id) is NotFoundResult, "Another user marked the notice read.");
+        Require(await Notifications(db, "student-a").Delete(notice.Id, true) is NotFoundResult, "Another user deleted the notice.");
+        Require(await Notifications(db, "student-b").Delete(notice.Id, false) is BadRequestResult, "Deletion did not require confirmation.");
         Require(await Notifications(db, "student-b").MarkRead(notice.Id) is RedirectToActionResult, "Owner could not mark notice read.");
         Require((await db.UserNotifications.AsNoTracking().SingleAsync()).IsRead, "Read status was not stored.");
+        Require(await Notifications(db, "student-b").Delete(notice.Id, true) is RedirectToActionResult, "Owner could not delete notice.");
+        Require(!await db.UserNotifications.AsNoTracking().AnyAsync(), "Deleted notice still exists.");
+    }
+}
+static async Task NotificationPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        for (var i = 0; i < 205; i++)
+            db.UserNotifications.Add(new UserNotification { RecipientUserId = "student-a", Message = $"Fictional notice {i}", Target = NotificationTarget.StudentBookings });
+        db.UserNotifications.Add(new UserNotification { RecipientUserId = "student-b", Message = "Other fictional notice", Target = NotificationTarget.StudentBookings });
+        await db.SaveChangesAsync();
+        var controller = Notifications(db, "student-a");
+        var latest = (await controller.Index() as ViewResult)?.Model as NotificationPage;
+        Require(latest is not null && latest.Items.Count == 200 && latest.NextBeforeId.HasValue, "Latest notice page is incorrect.");
+        var cursor = latest!.NextBeforeId!.Value;
+        var latestIds = latest.Items.Select(x => x.Id).ToHashSet();
+        db.UserNotifications.Add(new UserNotification { RecipientUserId = "student-a", Message = "New fictional notice", Target = NotificationTarget.StudentBookings });
+        await db.SaveChangesAsync();
+        var older = (await controller.Index(cursor) as ViewResult)?.Model as NotificationPage;
+        Require(older is not null && older.Items.Count == 5 && !older.NextBeforeId.HasValue && older.BeforeId == cursor, "Older notice page is incorrect.");
+        Require(older!.Items.All(x => x.RecipientUserId == "student-a" && x.Id < cursor && !latestIds.Contains(x.Id)), "Notice pagination leaked another owner or overlapped.");
+        Require(await controller.Index(0) is BadRequestResult, "Invalid cursor was accepted.");
+        var other = (await Notifications(db, "student-b").Index(cursor) as ViewResult)?.Model as NotificationPage;
+        Require(other is not null && other.Items.All(x => x.RecipientUserId == "student-b"), "Cursor exposed another user's notices.");
     }
 }
 static MessagesController Messages(ApplicationDbContext db, string id, string role)
@@ -699,6 +728,7 @@ static Task SecurityAttributesDeclared()
     var notifications = typeof(NotificationsController);
     Require(Attribute.IsDefined(notifications, typeof(AuthorizeAttribute)), "Notifications have no authorization requirement.");
     Require(Attribute.IsDefined(notifications.GetMethod("MarkRead")!, typeof(ValidateAntiForgeryTokenAttribute)), "Notification read action has no antiforgery attribute.");
+    Require(Attribute.IsDefined(notifications.GetMethod("Delete")!, typeof(ValidateAntiForgeryTokenAttribute)), "Notification delete action has no antiforgery attribute.");
     var alumni = typeof(AlumniController);
     var messages = typeof(MessagesController);
     Require(messages.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student + "," + AppRoles.Alumni), "Messages have no participant-role requirement.");
