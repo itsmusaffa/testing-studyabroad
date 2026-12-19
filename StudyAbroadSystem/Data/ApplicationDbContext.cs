@@ -23,6 +23,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<ConnectionMessage> ConnectionMessages => Set<ConnectionMessage>();
     public DbSet<AdminAuditEntry> AdminAuditEntries => Set<AdminAuditEntry>();
     public DbSet<TutorProfile> TutorProfiles => Set<TutorProfile>();
+    public DbSet<TutorRateDecision> TutorRateDecisions => Set<TutorRateDecision>();
     public DbSet<BookingRequest> BookingRequests => Set<BookingRequest>();
     public DbSet<UserNotification> UserNotifications => Set<UserNotification>();
     protected override void OnModelCreating(ModelBuilder builder)
@@ -157,6 +158,12 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
                 t.HasCheckConstraint("CK_TutorProfile_DisplayName", "length(trim([DisplayName])) BETWEEN 1 AND 100");
                 t.HasCheckConstraint("CK_TutorProfile_Rate", "[HourlyRateBdt] IS NULL OR [HourlyRateBdt] >= 0");
             });
+        });
+        builder.Entity<TutorRateDecision>(entity =>
+        {
+            entity.HasOne(x => x.Tutor).WithMany().HasForeignKey(x => x.TutorUserId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(x => new { x.TutorUserId, x.Id });
+            entity.ToTable(t => t.HasCheckConstraint("CK_TutorRateDecision_Rate", "[HourlyRateBdt] IS NULL OR [HourlyRateBdt] BETWEEN 1 AND 1000000"));
         });
         builder.Entity<BookingRequest>(entity =>
         {

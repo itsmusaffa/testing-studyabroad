@@ -34,6 +34,7 @@ await Run("application tracker refuses stale and invalid status changes", Applic
 await Run("alumni connection is owner-scoped and state-checked", AlumniConnectionState);
 await Run("hidden alumni profiles do not appear in the directory", HiddenAlumniAreNotDiscoverable);
 await Run("admin role grant is restricted and audited", AdminGrantIsAudited);
+await Run("sandbox tutor rate decisions require eligible tutor and current version", TutorRateApproval);
 await Run("local FAQ returns no invented answer for unknown search", FaqUnknownReturnsEmpty);
 await Run("booking state changes require the owning tutor", BookingOwnerAndState);
 await Run("overlapping tutor bookings cannot both be accepted", BookingRejectsOverlap);
@@ -398,6 +399,45 @@ static async Task AdminGrantIsAudited()
     Require(await users.IsInRoleAsync(target, AppRoles.Tutor), "Tutor role was not assigned.");
     Require(await db.AdminAuditEntries.CountAsync(x => x.ActorUserId == "synthetic-admin" && x.TargetUserId == target.Id && x.Action == "Grant:Tutor") == 1, "Grant audit was not written.");
 }
+static async Task TutorRateApproval()
+{
+    await using var connection = new SqliteConnection("Data Source=:memory:;Foreign Keys=True");
+    await connection.OpenAsync();
+    var services = new ServiceCollection(); services.AddLogging(); services.AddDataProtection();
+    services.AddDbContext<ApplicationDbContext>(options => options.UseSqlite(connection));
+    services.AddIdentity<ApplicationUser, IdentityRole>().AddEntityFrameworkStores<ApplicationDbContext>().AddDefaultTokenProviders();
+    await using var provider = services.BuildServiceProvider(); using var scope = provider.CreateScope();
+    var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+    var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+    var roles = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
+    await db.Database.EnsureCreatedAsync();
+    Require((await roles.CreateAsync(new IdentityRole(AppRoles.Tutor))).Succeeded, "Tutor role setup failed.");
+    var tutor = new ApplicationUser { UserName = "fictional-rate@example.invalid", Email = "fictional-rate@example.invalid" };
+    Require((await users.CreateAsync(tutor, "SyntheticPassword1!")).Succeeded, "Synthetic account creation failed.");
+    db.TutorProfiles.Add(new TutorProfile { UserId = tutor.Id, DisplayName = "Fictional tutor", HourlyRateBdt = 123 });
+    await db.SaveChangesAsync();
+    var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "synthetic-admin"), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test")) };
+    var controller = new AdminController(db, users, roles) { ControllerContext = new ControllerContext { HttpContext = context }, TempData = new TempDataDictionary(context, new MemoryTempDataProvider()) };
+    Require(await controller.SetTutorRate(tutor.Id, 0, true, 500, false) is BadRequestResult, "Approval lacked confirmation.");
+    Require(await controller.SetTutorRate(tutor.Id, 0, true, 0, true) is BadRequestResult, "Zero rate was accepted.");
+    await controller.SetTutorRate(tutor.Id, 0, true, 500, true);
+    Require(await db.TutorRateDecisions.CountAsync() == 0, "An unconfirmed account without Tutor role got an approved rate.");
+    Require((await users.ConfirmEmailAsync(tutor, await users.GenerateEmailConfirmationTokenAsync(tutor))).Succeeded, "Synthetic confirmation failed.");
+    Require((await users.AddToRoleAsync(tutor, AppRoles.Tutor)).Succeeded, "Tutor role grant failed.");
+    context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, tutor.Id), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test"));
+    Require(await controller.SetTutorRate(tutor.Id, 0, true, 500, true) is ForbidResult, "Self approval was allowed.");
+    context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "synthetic-admin"), new Claim(ClaimTypes.Role, AppRoles.Admin)], "test"));
+    await controller.SetTutorRate(tutor.Id, 0, true, 500, true);
+    var first = await db.TutorRateDecisions.AsNoTracking().SingleAsync();
+    Require(first.HourlyRateBdt == 500 && first.ActorUserId == "synthetic-admin", "Approval was not recorded.");
+    Require((await db.TutorProfiles.AsNoTracking().SingleAsync()).HourlyRateBdt == 123, "Self-reported rate was overwritten.");
+    await controller.SetTutorRate(tutor.Id, 0, true, 600, true);
+    Require(await db.TutorRateDecisions.CountAsync() == 1, "Stale approval changed the rate.");
+    await controller.SetTutorRate(tutor.Id, first.Id, false, null, true);
+    var decisions = await db.TutorRateDecisions.AsNoTracking().OrderBy(x => x.Id).ToListAsync();
+    Require(decisions.Count == 2 && decisions[1].HourlyRateBdt == null, "Revocation was not recorded.");
+    Require(await db.AdminAuditEntries.CountAsync(x => x.TargetUserId == tutor.Id && (x.Action == "TutorRateApproved" || x.Action == "TutorRateRevoked")) == 2, "Rate decisions were not audited.");
+}
 static Task FaqUnknownReturnsEmpty()
 {
     var result = new FaqController().Index("no-such-local-answer-834752") as ViewResult;
@@ -738,6 +778,7 @@ static Task SecurityAttributesDeclared()
     Require(admin.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Admin), "Admin controller is not Admin-only.");
     Require(Attribute.IsDefined(admin.GetMethod("GrantRole")!, typeof(ValidateAntiForgeryTokenAttribute)), "Role grant has no antiforgery attribute.");
     Require(Attribute.IsDefined(admin.GetMethod("SetAlumniVerification")!, typeof(ValidateAntiForgeryTokenAttribute)), "Alumni verification has no antiforgery attribute.");
+    Require(Attribute.IsDefined(admin.GetMethod("SetTutorRate")!, typeof(ValidateAntiForgeryTokenAttribute)), "Tutor rate decision has no antiforgery attribute.");
     foreach (var name in new[] { "RequestConnection", "Cancel" })
         Require(alumni.GetMethod(name)!.GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Student), $"{name} has no Student role requirement.");
     foreach (var name in new[] { "Inbox", "Respond" })

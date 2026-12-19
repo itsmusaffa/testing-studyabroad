@@ -43,3 +43,7 @@ For a *new* demo database, the current opt-in `--init-demo` path will use whatev
 - [ ] Constraints, uniqueness, relationships, deletion and rollback verified with actual SQLite.
 - [ ] Ownership, authorisation, privacy, retention and audit behaviour implemented and tested.
 - [ ] All in-scope domain entities, validation rules and seeding reviewed against agreed business rules.
+
+## Later schema proposal: fictional tutor rate decisions
+
+The current source also proposes `TutorRateDecisions`, an append-only ledger of administrator decisions for fictional sandbox planning, separate from tutor-entered profile rates. It has a restricted tutor-profile foreign key, an index and a range check; a null rate represents an explicit revocation. This is an unverified source change, not an applied migration or evidence that a real-world price is approved. The current administration page reads this new table, so an existing database without it is incompatible. Do not initialize, reset, migrate, or otherwise alter such a database without the separate reviewed plan, verified backup and approval described above. No migration has been generated or run. Payment initiation, price snapshotting, provider integration and callback validation are not implemented by this ledger.

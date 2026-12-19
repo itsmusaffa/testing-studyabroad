@@ -9,6 +9,7 @@ using StudyAbroadSystem.ViewModels;
 namespace StudyAbroadSystem.Controllers;
 
 [Authorize(Roles = AppRoles.Admin)]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public class AdminController(ApplicationDbContext db, UserManager<ApplicationUser> users, RoleManager<IdentityRole> roles) : Controller
 {
     [HttpGet] public async Task<IActionResult> Index(string? q)
@@ -21,6 +22,9 @@ public class AdminController(ApplicationDbContext db, UserManager<ApplicationUse
         var accounts = await query.OrderBy(x => x.Email).Take(50).ToListAsync();
         var ids = accounts.Select(x => x.Id).ToArray();
         ViewBag.AlumniProfiles = await db.AlumniProfiles.AsNoTracking().Where(x => ids.Contains(x.UserId)).ToDictionaryAsync(x => x.UserId);
+        ViewBag.TutorProfiles = await db.TutorProfiles.AsNoTracking().Where(x => ids.Contains(x.UserId)).ToDictionaryAsync(x => x.UserId);
+        var latestIds = db.TutorRateDecisions.Where(x => ids.Contains(x.TutorUserId)).GroupBy(x => x.TutorUserId).Select(group => group.Max(x => x.Id));
+        ViewBag.TutorRates = await db.TutorRateDecisions.AsNoTracking().Where(x => latestIds.Contains(x.Id)).ToDictionaryAsync(x => x.TutorUserId);
         return View(accounts);
     }
     [HttpGet, ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)] public async Task<IActionResult> Audit(long? beforeId = null)
@@ -58,6 +62,36 @@ public class AdminController(ApplicationDbContext db, UserManager<ApplicationUse
         await db.SaveChangesAsync();
         await tx.CommitAsync();
         TempData["Notice"] = "The role was granted. The user may need to sign in again.";
+        return RedirectToAction(nameof(Index));
+    }
+    [HttpPost, ValidateAntiForgeryToken] public async Task<IActionResult> SetTutorRate(string? userId, long? expectedDecisionId, bool? approve, int? hourlyRateBdt, bool confirm)
+    {
+        var actor = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (actor is null) return Forbid();
+        if (!ModelState.IsValid || string.IsNullOrWhiteSpace(userId) || userId.Length > 450 || expectedDecisionId is null or < 0 || approve is null || !confirm) return BadRequest();
+        if (actor == userId) return Forbid();
+        if ((approve.Value && (hourlyRateBdt is null or < 1 or > 1000000)) || (!approve.Value && hourlyRateBdt.HasValue)) return BadRequest();
+        // The insertion checks the current decision and tutor eligibility atomically.
+        // A null rate is an explicit revocation, not a zero-price approval.
+        var now = DateTimeOffset.UtcNow;
+        var rate = approve.Value ? hourlyRateBdt : null;
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var inserted = await db.Database.ExecuteSqlInterpolatedAsync($@"INSERT INTO [TutorRateDecisions] ([TutorUserId], [ActorUserId], [HourlyRateBdt], [CreatedAtUtc])
+            SELECT t.[UserId], {actor}, {rate}, {now} FROM [TutorProfiles] AS t
+            INNER JOIN [AspNetUsers] AS u ON u.[Id] = t.[UserId]
+            WHERE t.[UserId] = {userId} AND u.[EmailConfirmed] = 1
+            AND EXISTS (SELECT 1 FROM [AspNetUserRoles] AS ur INNER JOIN [AspNetRoles] AS r ON r.[Id] = ur.[RoleId]
+                        WHERE ur.[UserId] = t.[UserId] AND r.[Name] = {AppRoles.Tutor})
+            AND COALESCE((SELECT MAX(d.[Id]) FROM [TutorRateDecisions] AS d WHERE d.[TutorUserId] = t.[UserId]), 0) = {expectedDecisionId.Value}");
+        if (inserted != 1)
+        {
+            TempData["Notice"] = "The tutor or decision is unavailable or changed. Refresh and review it before trying again.";
+            return RedirectToAction(nameof(Index));
+        }
+        db.AdminAuditEntries.Add(new AdminAuditEntry { ActorUserId = actor, TargetUserId = userId, Action = approve.Value ? "TutorRateApproved" : "TutorRateRevoked" });
+        await db.SaveChangesAsync();
+        await transaction.CommitAsync();
+        TempData["Notice"] = approve.Value ? "The fictional sandbox planning rate was approved. No payment was created." : "The sandbox planning rate was revoked. No payment was changed.";
         return RedirectToAction(nameof(Index));
     }
     [HttpPost, ValidateAntiForgeryToken] public async Task<IActionResult> SetAlumniVerification(string userId, bool verified)
