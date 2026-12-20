@@ -839,6 +839,10 @@ static async Task SandboxPriceSnapshotsAreScoped()
         Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.Rejected && !await db.SandboxValidationEvidence.AnyAsync(), "Changed snapshot produced evidence.");
         handler.BeforeResponse = null;
         await db.SandboxPriceSnapshots.Where(x => x.Id == snapshot.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.AmountPaisa, 25000L));
+        handler.BeforeResponse = async () => { await db.SandboxPriceSnapshots.Where(x => x.Id == snapshot.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.HourlyRateBdt, 501)); };
+        Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.Rejected && !await db.SandboxValidationEvidence.AnyAsync(), "Changed snapshot rate produced evidence.");
+        handler.BeforeResponse = null;
+        await db.SandboxPriceSnapshots.Where(x => x.Id == snapshot.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.HourlyRateBdt, 500));
         Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.RecordedForReview, "Matching synthetic evidence was not recorded for review.");
         handler.Body = Payload("FICTIONAL-VAL", status: "VALIDATED");
         Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.Duplicate, "Duplicate evidence was not idempotent.");
