@@ -110,11 +110,11 @@ public class BookingsController(ApplicationDbContext db) : Controller
     [HttpPost, Authorize(Roles = AppRoles.Student), ValidateAntiForgeryToken] public async Task<IActionResult> Reschedule(RescheduleInput input)
     {
         var id = CurrentUserId; if (id is null) return Forbid();
-        if (!ModelState.IsValid || input.Id < 1 || input.DurationMinutes is < 1 or > 1440 || input.ExpectedStartUnixSeconds < 1 || input.ExpectedDurationMinutes is < 1 or > 1440 || (input.ExpectedStatus != BookingStatus.Pending && input.ExpectedStatus != BookingStatus.Accepted) || !TryFutureUtc(input.StartUtc, out var start)) return BadRequest();
+        if (!ModelState.IsValid || input.Id < 1 || input.DurationMinutes is < 1 or > 1440 || input.ExpectedStartUnixSeconds < 1 || input.ExpectedDurationMinutes is < 1 or > 1440 || input.ExpectedConversationVersion < 1 || (input.ExpectedStatus != BookingStatus.Pending && input.ExpectedStatus != BookingStatus.Accepted) || !TryFutureUtc(input.StartUtc, out var start)) return BadRequest();
         var now = DateTimeOffset.UtcNow;
         // Accepted requests return to pending; the earlier accepted time is released.
         await using var transaction = await db.Database.BeginTransactionAsync();
-        var changed = await db.BookingRequests.Where(x => x.Id == input.Id && x.StudentUserId == id && x.Status == input.ExpectedStatus && x.StartUnixSeconds == input.ExpectedStartUnixSeconds && x.DurationMinutes == input.ExpectedDurationMinutes && x.ConversationVersion < int.MaxValue)
+        var changed = await db.BookingRequests.Where(x => x.Id == input.Id && x.StudentUserId == id && x.Status == input.ExpectedStatus && x.StartUnixSeconds == input.ExpectedStartUnixSeconds && x.DurationMinutes == input.ExpectedDurationMinutes && x.ConversationVersion == input.ExpectedConversationVersion && x.ConversationVersion < int.MaxValue)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.StartUnixSeconds, start).SetProperty(x => x.DurationMinutes, input.DurationMinutes).SetProperty(x => x.Status, BookingStatus.Pending).SetProperty(x => x.ConversationVersion, x => x.ConversationVersion + 1).SetProperty(x => x.UpdatedAtUtc, now));
         if (changed != 1)
         {

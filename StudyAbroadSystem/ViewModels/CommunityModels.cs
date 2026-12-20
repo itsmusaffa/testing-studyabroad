@@ -47,6 +47,7 @@ public class RescheduleInput
     [Range(1, int.MaxValue)] public int Id { get; set; }
     public long ExpectedStartUnixSeconds { get; set; }
     public int ExpectedDurationMinutes { get; set; }
+    public int ExpectedConversationVersion { get; set; }
     public BookingStatus ExpectedStatus { get; set; }
     [Required, StringLength(16)] public string StartUtc { get; set; } = "";
     [Range(1, 1440)] public int DurationMinutes { get; set; }

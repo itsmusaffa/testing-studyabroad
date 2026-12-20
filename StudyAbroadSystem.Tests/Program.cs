@@ -1100,7 +1100,7 @@ static async Task BookingRescheduleResetsStatus()
         var booking = new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 7200, DurationMinutes = 60, Status = BookingStatus.Accepted };
         db.BookingRequests.Add(booking); await db.SaveChangesAsync();
         var future = DateTime.UtcNow.AddDays(3).ToString("yyyy-MM-dd'T'HH:mm", System.Globalization.CultureInfo.InvariantCulture);
-        var result = await Bookings(db, "student-a", AppRoles.Student).Reschedule(new RescheduleInput { Id = booking.Id, ExpectedStartUnixSeconds = booking.StartUnixSeconds, ExpectedDurationMinutes = booking.DurationMinutes, ExpectedStatus = booking.Status, StartUtc = future, DurationMinutes = 45 });
+        var result = await Bookings(db, "student-a", AppRoles.Student).Reschedule(new RescheduleInput { Id = booking.Id, ExpectedStartUnixSeconds = booking.StartUnixSeconds, ExpectedDurationMinutes = booking.DurationMinutes, ExpectedStatus = booking.Status, ExpectedConversationVersion = booking.ConversationVersion, StartUtc = future, DurationMinutes = 45 });
         Require(result is RedirectToActionResult, "Reschedule did not redirect.");
         var updated = await db.BookingRequests.AsNoTracking().SingleAsync();
         Require(updated.Status == BookingStatus.Pending && updated.DurationMinutes == 45, "Reschedule did not return request to pending.");
@@ -1108,9 +1108,15 @@ static async Task BookingRescheduleResetsStatus()
         Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Pending, "Tutor accepted a different rescheduled time.");
         await Bookings(db, "student-b", AppRoles.Tutor).Respond(booking.Id, BookingStatus.Accepted, updated.StartUnixSeconds, updated.DurationMinutes);
         Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Accepted, "Tutor could not accept the current time.");
-        await Bookings(db, "student-a", AppRoles.Student).Reschedule(new RescheduleInput { Id = booking.Id, ExpectedStartUnixSeconds = updated.StartUnixSeconds, ExpectedDurationMinutes = updated.DurationMinutes, ExpectedStatus = BookingStatus.Pending, StartUtc = future, DurationMinutes = 30 });
+        await Bookings(db, "student-a", AppRoles.Student).Reschedule(new RescheduleInput { Id = booking.Id, ExpectedStartUnixSeconds = updated.StartUnixSeconds, ExpectedDurationMinutes = updated.DurationMinutes, ExpectedStatus = BookingStatus.Pending, ExpectedConversationVersion = updated.ConversationVersion, StartUtc = future, DurationMinutes = 30 });
         var afterStaleEdit = await db.BookingRequests.AsNoTracking().SingleAsync();
         Require(afterStaleEdit.Status == BookingStatus.Accepted && afterStaleEdit.DurationMinutes == 45, "Stale reschedule overwrote the accepted request.");
+        // Simulate a changed-and-restored booking time/status with a newer conversation version.
+        await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.ConversationVersion, afterStaleEdit.ConversationVersion + 1));
+        var notificationCount = await db.UserNotifications.CountAsync();
+        await Bookings(db, "student-a", AppRoles.Student).Reschedule(new RescheduleInput { Id = booking.Id, ExpectedStartUnixSeconds = afterStaleEdit.StartUnixSeconds, ExpectedDurationMinutes = afterStaleEdit.DurationMinutes, ExpectedStatus = afterStaleEdit.Status, ExpectedConversationVersion = afterStaleEdit.ConversationVersion, StartUtc = future, DurationMinutes = 30 });
+        var afterAba = await db.BookingRequests.AsNoTracking().SingleAsync();
+        Require(afterAba.ConversationVersion == afterStaleEdit.ConversationVersion + 1 && afterAba.Status == BookingStatus.Accepted && afterAba.DurationMinutes == 45 && await db.UserNotifications.CountAsync() == notificationCount, "Stale version rescheduled a changed-and-restored booking.");
     }
 }
 static async Task BookingMessagePrivacy()
@@ -1152,7 +1158,7 @@ static async Task BookingMessagePrivacy()
         var thread = (await tutor.Thread(booking.Id) as ViewResult)?.Model as BookingConversationPage;
         Require(thread is not null && thread.Messages.Count == 2 && thread.Messages.Any(x => x.Id == sent.Id), "Tutor could not read accepted session message.");
         Require(await tutor.Delete(sent.Id, true) is NotFoundResult && await owner.Delete(sent.Id, false) is BadRequestResult, "Sender deletion protections failed.");
-        var reschedule = new RescheduleInput { Id = booking.Id, ExpectedStatus = BookingStatus.Accepted, ExpectedStartUnixSeconds = booking.StartUnixSeconds, ExpectedDurationMinutes = booking.DurationMinutes, StartUtc = DateTime.UtcNow.AddDays(2).ToString("yyyy-MM-dd'T'HH:mm", System.Globalization.CultureInfo.InvariantCulture), DurationMinutes = 30 };
+        var reschedule = new RescheduleInput { Id = booking.Id, ExpectedStatus = BookingStatus.Accepted, ExpectedStartUnixSeconds = booking.StartUnixSeconds, ExpectedDurationMinutes = booking.DurationMinutes, ExpectedConversationVersion = booking.ConversationVersion, StartUtc = DateTime.UtcNow.AddDays(2).ToString("yyyy-MM-dd'T'HH:mm", System.Globalization.CultureInfo.InvariantCulture), DurationMinutes = 30 };
         Require(await Bookings(db, "student-a", AppRoles.Student).Reschedule(reschedule) is RedirectToActionResult, "Reschedule failed.");
         var updated = await db.BookingRequests.AsNoTracking().SingleAsync(x => x.Id == booking.Id);
         Require(updated.ConversationVersion == 2 && updated.Status == BookingStatus.Pending && await owner.Thread(booking.Id) is NotFoundResult, "Reschedule did not close and rotate the thread.");
