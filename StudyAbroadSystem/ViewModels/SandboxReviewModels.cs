@@ -12,6 +12,7 @@ public sealed class SandboxReviewRow
     public BookingStatus BookingStatus { get; init; }
     public bool SnapshotDoesNotMatchBooking { get; init; }
     public bool RateDecisionChanged { get; init; }
+    public bool SnapshotAmountMismatch { get; init; }
     public bool StudentCurrentlyIneligible { get; init; }
     public bool TutorCurrentlyIneligible { get; init; }
     public bool BookingStartPassed { get; init; }

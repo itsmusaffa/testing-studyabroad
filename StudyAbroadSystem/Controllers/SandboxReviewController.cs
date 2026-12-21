@@ -50,6 +50,9 @@ public class SandboxReviewController(ApplicationDbContext db) : Controller
             RateDecisionChanged = i.Snapshot.RateDecision.TutorUserId != i.Booking.TutorUserId ||
                 i.Snapshot.RateDecision.HourlyRateBdt != i.Snapshot.HourlyRateBdt ||
                 db.TutorRateDecisions.Any(r => r.TutorUserId == i.Booking.TutorUserId && r.Id > i.Snapshot.TutorRateDecisionId),
+            // This is a consistency warning, not evidence that a rate or payment is valid.
+            SnapshotAmountMismatch = i.Snapshot.AmountPaisa !=
+                ((long)i.Snapshot.HourlyRateBdt * 100L * i.Snapshot.DurationMinutes + 30L) / 60L,
             StudentCurrentlyIneligible = !db.Users.Any(u => u.Id == i.Booking.StudentUserId && u.EmailConfirmed &&
                 db.UserRoles.Any(ur => ur.UserId == u.Id && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Student))),
             TutorCurrentlyIneligible = !db.Users.Any(u => u.Id == i.Booking.TutorUserId && u.EmailConfirmed &&

@@ -1057,6 +1057,11 @@ static async Task SandboxReviewIsRestricted()
         Require(all.Any(x => x.IntentId == intents[3].Id && !x.SnapshotDoesNotMatchBooking && !x.BookingStartPassed), "Matching future booking was incorrectly flagged.");
         Require(all.Any(x => x.IntentId == intents[101].Id && !x.ClaimedAtUtc.HasValue && x.EvidenceRecorded), "Evidence with no dispatch claim was hidden.");
         Require(all.All(x => !x.RateDecisionChanged), "Current synthetic rate decision was incorrectly flagged.");
+        Require(all.All(x => !x.SnapshotAmountMismatch), "Consistent snapshot amount was incorrectly flagged.");
+        await db.SandboxPriceSnapshots.Where(x => x.Id == intents[3].SandboxPriceSnapshotId).ExecuteUpdateAsync(s => s.SetProperty(x => x.AmountPaisa, 25100L));
+        var changedAmount = (await admin.Index() as ViewResult)?.Model as SandboxReviewPage;
+        Require(changedAmount is not null && changedAmount.Rows.Any(x => x.IntentId == intents[3].Id && x.SnapshotAmountMismatch) &&
+            changedAmount.Rows.Any(x => x.IntentId != intents[3].Id && !x.SnapshotAmountMismatch), "Snapshot amount mismatch was not isolated and flagged.");
         Require(all.All(x => !x.StudentCurrentlyIneligible && !x.TutorCurrentlyIneligible), "Confirmed synthetic actors were incorrectly flagged.");
         await db.UserRoles.Where(x => x.UserId == "student-a" && x.RoleId == "booking-student").ExecuteDeleteAsync();
         await db.Users.Where(x => x.Id == "student-b").ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailConfirmed, false));

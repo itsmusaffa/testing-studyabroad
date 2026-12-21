@@ -12,6 +12,7 @@
         @if (row.SnapshotDoesNotMatchBooking) { <p>Review required: current booking details or status differ from the captured snapshot.</p> }
         else { <p>Selected booking fields currently match the snapshot; this does not confirm eligibility or payment.</p> }
         @if (row.RateDecisionChanged) { <p>Review required: the captured rate decision differs or has been superseded. This does not determine a payment outcome.</p> }
+        @if (row.SnapshotAmountMismatch) { <p>Review required: the snapshot amount differs from its recorded rate and duration calculation.</p> }
         @if (row.StudentCurrentlyIneligible) { <p>Review required: the current student account is not confirmed or lacks the Student role.</p> }
         @if (row.TutorCurrentlyIneligible) { <p>Review required: the current tutor account is not confirmed or lacks the Tutor role.</p> }
         @if (row.BookingStartPassed) { <p>The booking's current start time has passed. Review before any action.</p> }
