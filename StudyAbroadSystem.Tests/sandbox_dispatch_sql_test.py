@@ -1,7 +1,10 @@
-"""Synthetic in-memory dispatch-claim SQL only; no EF, provider or concurrency test."""
+"""Synthetic dispatch-claim SQL; no EF, HTTP or provider behavior is tested."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import re
 import sqlite3
+import threading
 
 source = (Path(__file__).resolve().parent.parent / 'StudyAbroadSystem/Services/SandboxDispatchClaimService.cs').read_text(encoding='utf-8')
 match = re.search(r'ExecuteSqlInterpolatedAsync\(\$@"(.*?)", cancellationToken\)', source, re.S)
@@ -54,4 +57,52 @@ with sqlite3.connect(':memory:') as db:
     assert db.execute(sql, args).rowcount == 1
     assert db.execute(sql, args).rowcount == 0
     assert db.execute('SELECT DispatchClaimedAtUtc FROM SandboxPaymentIntents').fetchone()[0] == 'synthetic timestamp'
-print('PASS: synthetic in-memory sandbox dispatch claim SQL (not EF, provider or concurrency)')
+    # Copy only this fixture into a newly-created local temporary directory; never
+    # connect to or delete an existing database. Keep it beside this test rather
+    # than deliberately using a system temp path on another drive.
+    db.execute('UPDATE SandboxPaymentIntents SET DispatchClaimedAtUtc=NULL')
+    db.commit()
+    with TemporaryDirectory(prefix='.sandbox-claim-test-', dir=Path(__file__).resolve().parent) as directory:
+        path = str(Path(directory) / 'synthetic.db')
+        with sqlite3.connect(path) as fixture:
+            db.backup(fixture)
+        for mode in ('DELETE', 'WAL'):
+            with sqlite3.connect(path) as setup:
+                assert setup.execute('PRAGMA journal_mode=' + mode).fetchone()[0].upper() == mode
+                setup.execute('UPDATE BookingRequests SET Status=2')
+            for _ in range(5):
+                with sqlite3.connect(path) as setup:
+                    # Reset only the disposable synthetic fixture, not application state.
+                    setup.execute('UPDATE SandboxPaymentIntents SET DispatchClaimedAtUtc=NULL')
+                barrier = threading.Barrier(2, timeout=10)
+                def claim(label):
+                    with sqlite3.connect(path, timeout=10) as connection:
+                        barrier.wait()
+                        count = connection.execute(sql, {**args, 'claimed': label}).rowcount
+                        connection.commit()
+                        return count
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    futures = [pool.submit(claim, 'worker-1'), pool.submit(claim, 'worker-2')]
+                    results = [future.result(timeout=20) for future in futures]
+                assert sorted(results) == [0, 1], (mode, results)
+                with sqlite3.connect(path) as check:
+                    saved = check.execute('SELECT DispatchClaimedAtUtc FROM SandboxPaymentIntents').fetchone()[0]
+                    assert saved in ('worker-1', 'worker-2')
+            # A cancellation committed before the claim is visible to the claim.
+            # A claim committed first does NOT lock a later cancellation; this is
+            # a known dispatch/reconciliation gap, not an assertion of safety.
+            with sqlite3.connect(path) as change:
+                change.execute('UPDATE SandboxPaymentIntents SET DispatchClaimedAtUtc=NULL')
+                change.execute('UPDATE BookingRequests SET Status=4')
+            with sqlite3.connect(path) as claimant:
+                assert claimant.execute(sql, args).rowcount == 0
+            with sqlite3.connect(path) as change:
+                change.execute('UPDATE BookingRequests SET Status=2')
+            with sqlite3.connect(path) as claimant:
+                assert claimant.execute(sql, args).rowcount == 1
+            with sqlite3.connect(path) as change:
+                assert change.execute('UPDATE BookingRequests SET Status=4').rowcount == 1
+            with sqlite3.connect(path) as check:
+                assert check.execute('SELECT Status FROM BookingRequests').fetchone()[0] == 4
+                assert check.execute('SELECT DispatchClaimedAtUtc FROM SandboxPaymentIntents').fetchone()[0] is not None
+print('PASS: synthetic SQLite dispatch claim SQL and two-connection races (not EF, HTTP, provider or crash recovery)')
