@@ -30,3 +30,7 @@ appsettings.*.local.json
 *.db3-wal
 *.db3-shm
 *.db3-journal
+
+# Python bytecode caches from local test runs
+__pycache__/
+*.pyc
