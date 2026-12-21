@@ -11,6 +11,7 @@ public sealed class SandboxOrderValidator : IDisposable
 {
     private const string ValidationEndpoint = "https://sandbox.sslcommerz.com/validator/api/validationserverAPI.php";
     private const int MaxResponseBytes = 65536;
+    private static readonly string[] OptionalComparisonFields = ["currency", "amount", "store_id"];
     private readonly HttpClient client;
 
     // Handler injection is for isolated tests. Application wiring must not accept a handler or endpoint from a request.
@@ -69,26 +70,47 @@ public sealed class SandboxOrderValidator : IDisposable
             // names below remain exact and case-sensitive.
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var property in root.EnumerateObject())
+            {
                 if (!names.Add(property.Name)) return SandboxValidationResult.Rejected;
+                // Optional fields must not silently disappear because their spelling
+                // differs only by case. The provider contract remains unverified.
+                foreach (var optional in OptionalComparisonFields)
+                    if (string.Equals(property.Name, optional, StringComparison.OrdinalIgnoreCase) && property.Name != optional)
+                        return SandboxValidationResult.Rejected;
+            }
             if (!Text(root, "status", out var status) || (status != "VALID" && status != "VALIDATED") ||
                 !Text(root, "tran_id", out var actualTransaction) || actualTransaction != transactionId ||
                 !Text(root, "val_id", out var actualValidation) || actualValidation != validationId ||
                 !Text(root, "currency_type", out var currency) || currency != "BDT" ||
-                !Text(root, "currency_amount", out var amount) ||
-                !decimal.TryParse(amount, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var parsed) || parsed != paisa / 100m)
+                !Amount(root, "currency_amount", out var parsed) || parsed != paisa / 100m)
                 return SandboxValidationResult.Rejected;
             // If the provider also returns alternate BDT amount/currency or store fields,
             // inconsistent values must not be ignored.
             if ((root.TryGetProperty("currency", out _) && (!Text(root, "currency", out var baseCurrency) || baseCurrency != "BDT")) ||
-                (root.TryGetProperty("amount", out _) && (!Text(root, "amount", out var baseAmount) || !decimal.TryParse(baseAmount, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var baseParsed) || baseParsed != paisa / 100m)) ||
+                (root.TryGetProperty("amount", out _) && (!Amount(root, "amount", out var baseParsed) || baseParsed != paisa / 100m)) ||
                 (root.TryGetProperty("store_id", out _) && (!Text(root, "store_id", out var actualStore) || actualStore != storeId)))
                 return SandboxValidationResult.Rejected;
-            if (!Text(root, "risk_level", out var risk) || risk != "0") return SandboxValidationResult.Review;
+            if (!LowRisk(root)) return SandboxValidationResult.Review;
             return SandboxValidationResult.Matches;
         }
         catch (JsonException) { return SandboxValidationResult.Rejected; }
     }
 
+    // Indexed provider documentation describes amount as decimal and risk as integer;
+    // support either JSON numbers or strings while remaining fail-closed on unknown forms.
+    private static bool Amount(JsonElement root, string name, out decimal value)
+    {
+        value = 0;
+        if (!root.TryGetProperty(name, out var element)) return false;
+        if (element.ValueKind == JsonValueKind.Number) return element.TryGetDecimal(out value);
+        return element.ValueKind == JsonValueKind.String && decimal.TryParse(element.GetString(), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value);
+    }
+    private static bool LowRisk(JsonElement root)
+    {
+        if (!root.TryGetProperty("risk_level", out var element)) return false;
+        if (element.ValueKind == JsonValueKind.String) return element.GetString() == "0";
+        return element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out var value) && value == 0;
+    }
     private static bool Text(JsonElement root, string name, out string value)
     {
         value = "";

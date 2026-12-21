@@ -186,6 +186,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             entity.ToTable(t =>
             {
                 t.HasCheckConstraint("CK_SandboxSnapshot_Key", "length([SnapshotKey]) = 32");
+                t.HasCheckConstraint("CK_SandboxSnapshot_BookingVersion", "[BookingVersion] BETWEEN 1 AND 2147483647");
                 t.HasCheckConstraint("CK_SandboxSnapshot_Duration", "[DurationMinutes] BETWEEN 1 AND 1440");
                 t.HasCheckConstraint("CK_SandboxSnapshot_Rate", "[HourlyRateBdt] BETWEEN 1 AND 1000000");
                 t.HasCheckConstraint("CK_SandboxSnapshot_Amount", "[AmountPaisa] BETWEEN 1000 AND 50000000");

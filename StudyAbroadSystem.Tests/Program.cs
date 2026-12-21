@@ -801,17 +801,17 @@ static async Task SandboxPriceSnapshotsAreScoped()
         var booking = new BookingRequest { StudentUserId = "student-a", TutorUserId = tutor.Id, Status = BookingStatus.Accepted, StartUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 7200, DurationMinutes = 30 };
         var rate = new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = 500 };
         db.BookingRequests.Add(booking); db.TutorRateDecisions.Add(rate); await db.SaveChangesAsync();
-        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-b", booking.Id, rate.Id, booking.StartUnixSeconds, 30) is null, "A different user captured a snapshot.");
-        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 31) is null, "Stale booking duration was accepted.");
-        var key = await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30);
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-b", booking.Id, rate.Id, booking.StartUnixSeconds, 30, 1) is null, "A different user captured a snapshot.");
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 31, 1) is null, "Stale booking duration was accepted.");
+        var key = await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30, 1);
         Require(key is not null, "Current owned booking could not be captured.");
         var snapshot = await db.SandboxPriceSnapshots.AsNoTracking().SingleAsync();
-        Require(snapshot.SnapshotKey == key && snapshot.StudentUserId == "student-a" && snapshot.TutorRateDecisionId == rate.Id && snapshot.HourlyRateBdt == 500 && snapshot.AmountPaisa == 25000, "Snapshot did not use current server-owned values.");
+        Require(snapshot.SnapshotKey == key && snapshot.StudentUserId == "student-a" && snapshot.TutorRateDecisionId == rate.Id && snapshot.HourlyRateBdt == 500 && snapshot.AmountPaisa == 25000 && snapshot.BookingVersion == 1, "Snapshot did not use current server-owned values.");
         Require(await SandboxPaymentIntentService.PrepareAsync(db, "student-b", key) is null, "Another user prepared an intent.");
         var firstIntent = await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key);
         var replay = await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key);
         Require(firstIntent is not null && replay is not null && firstIntent.Id == replay.Id && firstIntent.TransactionId == replay.TransactionId, "Same snapshot did not return the same intent.");
-        var anotherKey = await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30);
+        var anotherKey = await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30, 1);
         Require(anotherKey is not null && await SandboxPaymentIntentService.PrepareAsync(db, "student-a", anotherKey) is null, "A different snapshot created a second intent for one booking.");
         Require(await db.SandboxPaymentIntents.CountAsync() == 1, "Duplicate intents were persisted.");
         await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Cancelled));
@@ -839,21 +839,31 @@ static async Task SandboxPriceSnapshotsAreScoped()
         Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.Rejected && !await db.SandboxValidationEvidence.AnyAsync(), "Changed snapshot produced evidence.");
         handler.BeforeResponse = null;
         await db.SandboxPriceSnapshots.Where(x => x.Id == snapshot.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.AmountPaisa, 25000L));
+        handler.BeforeResponse = async () => { await db.SandboxPriceSnapshots.Where(x => x.Id == snapshot.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.HourlyRateBdt, 501)); };
+        Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.Rejected && !await db.SandboxValidationEvidence.AnyAsync(), "Changed snapshot rate produced evidence.");
+        handler.BeforeResponse = null;
+        await db.SandboxPriceSnapshots.Where(x => x.Id == snapshot.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.HourlyRateBdt, 500));
         Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.RecordedForReview, "Matching synthetic evidence was not recorded for review.");
         handler.Body = Payload("FICTIONAL-VAL", status: "VALIDATED");
         Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.Duplicate, "Duplicate evidence was not idempotent.");
         handler.Body = Payload("OTHER-VAL");
         Require(await Record("OTHER-VAL") == SandboxEvidenceResult.Conflict && await db.SandboxValidationEvidence.CountAsync() == 1, "Conflicting validation created evidence.");
+        // Simulate a reschedule that returns to the same visible time and duration.
+        await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.ConversationVersion, 2));
+        Require(await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key) is null, "Snapshot replay survived a booking-version change.");
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30, 1) is null, "Stale booking version captured a snapshot.");
+        // Reset only in this isolated synthetic fixture to continue independent rate checks.
+        await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.ConversationVersion, 1));
         db.TutorRateDecisions.Add(new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = null }); await db.SaveChangesAsync();
         Require(await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key) is null, "Revoked rate returned a stale intent.");
-        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30) is null, "Revoked rate was captured.");
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30, 1) is null, "Revoked rate was captured.");
         var smallRate = new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = 1 };
         db.TutorRateDecisions.Add(smallRate); await db.SaveChangesAsync();
-        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, smallRate.Id, booking.StartUnixSeconds, 30) is null, "Below-sandbox-minimum amount was captured.");
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, smallRate.Id, booking.StartUnixSeconds, 30, 1) is null, "Below-sandbox-minimum amount was captured.");
         var restoredRate = new TutorRateDecision { TutorUserId = tutor.Id, ActorUserId = "fictional-admin", HourlyRateBdt = 500 };
         db.TutorRateDecisions.Add(restoredRate); await db.SaveChangesAsync();
         await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Cancelled));
-        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, restoredRate.Id, booking.StartUnixSeconds, 30) is null, "Cancelled booking was captured.");
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, restoredRate.Id, booking.StartUnixSeconds, 30, 1) is null, "Cancelled booking was captured.");
         Require(await db.SandboxPriceSnapshots.CountAsync() == 2, "Rejected requests changed stored snapshots.");
     }
 }
@@ -895,10 +905,28 @@ static async Task SandboxValidationIsFailClosed()
     Require(await Validate() == SandboxValidationResult.Rejected, "Duplicate JSON field was accepted.");
     handler.Body = ok.Replace("\"status\":\"VALID\"", "\"status\":\"VALID\",\"STATUS\":\"FAILED\"");
     Require(await Validate() == SandboxValidationResult.Rejected, "Case-variant validation status was accepted.");
-    handler.Body = ok.Replace("\"risk_level\":\"0\"", "\"risk_level\":0");
-    Require(await Validate() == SandboxValidationResult.Review, "Non-string risk level was accepted.");
+    handler.Body = ok.Replace("\"risk_level\":\"0\"", "\"risk_level\":0").Replace("\"currency_amount\":\"12.34\"", "\"currency_amount\":12.34").Replace("\"amount\":\"12.34\"", "\"amount\":12.34");
+    Require(await Validate() == SandboxValidationResult.Matches, "Matching numeric synthetic amount or low risk was rejected.");
+    handler.Body = ok.Replace("\"risk_level\":\"0\"", "\"risk_level\":1");
+    Require(await Validate() == SandboxValidationResult.Review, "Numeric high risk was accepted.");
+    handler.Body = ok.Replace("\"currency_amount\":\"12.34\"", "\"currency_amount\":12.35");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Different numeric amount matched.");
+    handler.Body = ok.Replace("\"amount\":\"12.34\"", "\"amount\":12.35");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Different numeric base amount matched.");
+    handler.Body = ok.Replace("\"risk_level\":\"0\"", "\"risk_level\":null");
+    Require(await Validate() == SandboxValidationResult.Review, "Unknown risk was accepted.");
     handler.Body = ok.Replace("\"currency_amount\":\"12.34\"", "\"currency_amount\":\"12.34\",\"CURRENCY_AMOUNT\":\"999.00\"");
     Require(await Validate() == SandboxValidationResult.Rejected, "Case-variant validation amount was accepted.");
+    handler.Body = ok.Replace("\"amount\":\"12.34\"", "\"AMOUNT\":\"999.00\"");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Case-variant optional amount was ignored.");
+    handler.Body = ok.Replace("\"currency\":\"BDT\"", "\"CURRENCY\":\"USD\"");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Case-variant optional currency was ignored.");
+    handler.Body = ok.Replace("\"risk_level\":\"0\"", "\"risk_level\":\"0\",\"STORE_ID\":\"OTHER-STORE\"");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Case-variant optional store was ignored.");
+    handler.Body = ok.Replace("\"risk_level\":\"0\"", "\"risk_level\":\"0\",\"store_id\":\"synthetic-store\"");
+    Require(await Validate() == SandboxValidationResult.Matches, "Matching optional store was rejected.");
+    handler.Body = ok.Replace("\"risk_level\":\"0\"", "\"risk_level\":\"0\",\"store_id\":\"OTHER-STORE\"");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Mismatched optional store was accepted.");
     handler.Body = "not json";
     Require(await Validate() == SandboxValidationResult.Rejected, "Malformed JSON was accepted.");
     handler.Body = new string('x', 65537);
@@ -1024,18 +1052,21 @@ static async Task BookingCancelCompletionSnapshots()
         db.BookingRequests.AddRange(future, past); await db.SaveChangesAsync();
         var student = Bookings(db, "student-a", AppRoles.Student);
         var tutor = Bookings(db, "student-b", AppRoles.Tutor);
-        Require(await student.Cancel(future.Id, BookingStatus.Pending, future.StartUnixSeconds, 60) is NotFoundResult, "Stale booking status was cancelled.");
-        Require(await student.Cancel(future.Id, BookingStatus.Accepted, future.StartUnixSeconds + 60, 60) is NotFoundResult, "Stale booking time was cancelled.");
-        Require(await student.Cancel(future.Id, BookingStatus.Accepted, future.StartUnixSeconds, 30) is NotFoundResult, "Stale booking duration was cancelled.");
-        Require(await Bookings(db, "student-c", AppRoles.Student).Cancel(future.Id, BookingStatus.Accepted, future.StartUnixSeconds, 60) is NotFoundResult, "Outsider cancelled a booking.");
-        Require(await tutor.Complete(past.Id, past.StartUnixSeconds, 30) is NotFoundResult && await tutor.Complete(future.Id, future.StartUnixSeconds, 60) is NotFoundResult, "Stale or future session was completed.");
-        Require(await Bookings(db, "student-c", AppRoles.Tutor).Complete(past.Id, past.StartUnixSeconds, 60) is NotFoundResult, "Another tutor completed a booking.");
+        Require(await student.Cancel(future.Id, BookingStatus.Pending, future.StartUnixSeconds, 60, future.ConversationVersion) is NotFoundResult, "Stale booking status was cancelled.");
+        Require(await student.Cancel(future.Id, BookingStatus.Accepted, future.StartUnixSeconds + 60, 60, future.ConversationVersion) is NotFoundResult, "Stale booking time was cancelled.");
+        Require(await student.Cancel(future.Id, BookingStatus.Accepted, future.StartUnixSeconds, 30, future.ConversationVersion) is NotFoundResult, "Stale booking duration was cancelled.");
+        Require(await Bookings(db, "student-c", AppRoles.Student).Cancel(future.Id, BookingStatus.Accepted, future.StartUnixSeconds, 60, future.ConversationVersion) is NotFoundResult, "Outsider cancelled a booking.");
+        Require(await tutor.Complete(past.Id, past.StartUnixSeconds, 30, past.ConversationVersion) is NotFoundResult && await tutor.Complete(future.Id, future.StartUnixSeconds, 60, future.ConversationVersion) is NotFoundResult, "Stale or future session was completed.");
+        Require(await Bookings(db, "student-c", AppRoles.Tutor).Complete(past.Id, past.StartUnixSeconds, 60, past.ConversationVersion) is NotFoundResult, "Another tutor completed a booking.");
+        Require(await student.Cancel(future.Id, BookingStatus.Accepted, future.StartUnixSeconds, 60, future.ConversationVersion + 1) is NotFoundResult, "Different booking version was cancelled.");
+        Require(await tutor.Complete(past.Id, past.StartUnixSeconds, 60, past.ConversationVersion + 1) is NotFoundResult, "Different booking version was completed.");
+        Require(await student.Cancel(future.Id, BookingStatus.Accepted, future.StartUnixSeconds, 60, 0) is BadRequestResult && await tutor.Complete(past.Id, past.StartUnixSeconds, 60, 0) is BadRequestResult, "Missing booking versions were accepted.");
         Require(!await db.UserNotifications.AnyAsync(), "Rejected stale actions created notifications.");
-        Require(await tutor.Complete(past.Id, past.StartUnixSeconds, 60) is RedirectToActionResult, "Tutor could not complete current past session.");
-        Require(await student.Cancel(future.Id, BookingStatus.Accepted, future.StartUnixSeconds, 60) is RedirectToActionResult, "Student could not cancel current request.");
+        Require(await tutor.Complete(past.Id, past.StartUnixSeconds, 60, past.ConversationVersion) is RedirectToActionResult, "Tutor could not complete current past session.");
+        Require(await student.Cancel(future.Id, BookingStatus.Accepted, future.StartUnixSeconds, 60, future.ConversationVersion) is RedirectToActionResult, "Student could not cancel current request.");
         Require((await db.BookingRequests.AsNoTracking().SingleAsync(x => x.Id == past.Id)).Status == BookingStatus.Completed && (await db.BookingRequests.AsNoTracking().SingleAsync(x => x.Id == future.Id)).Status == BookingStatus.Cancelled, "Current booking actions did not persist.");
         Require(await db.UserNotifications.CountAsync() == 2, "Successful actions did not create exactly two notifications.");
-        Require(await student.Cancel(future.Id, BookingStatus.Completed, future.StartUnixSeconds, 60) is BadRequestResult && await tutor.Complete(past.Id, 0, 60) is BadRequestResult, "Malformed snapshots were accepted.");
+        Require(await student.Cancel(future.Id, BookingStatus.Completed, future.StartUnixSeconds, 60, future.ConversationVersion) is BadRequestResult && await tutor.Complete(past.Id, 0, 60, past.ConversationVersion) is BadRequestResult, "Malformed snapshots were accepted.");
     }
 }
 static async Task BookingOwnerAndState()
@@ -1048,13 +1079,16 @@ static async Task BookingOwnerAndState()
         await db.SaveChangesAsync();
         var record = new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 7200, DurationMinutes = 60 };
         db.BookingRequests.Add(record); await db.SaveChangesAsync();
-        await Bookings(db, "student-c", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted, record.StartUnixSeconds, record.DurationMinutes);
+        await Bookings(db, "student-c", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted, record.StartUnixSeconds, record.DurationMinutes, record.ConversationVersion);
         Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Pending, "Another tutor changed the request.");
-        Require(await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Cancelled, record.StartUnixSeconds, record.DurationMinutes) is BadRequestResult, "Invalid decision was accepted.");
-        await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted, record.StartUnixSeconds, record.DurationMinutes);
+        Require(await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Cancelled, record.StartUnixSeconds, record.DurationMinutes, record.ConversationVersion) is BadRequestResult, "Invalid decision was accepted.");
+        Require(await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted, record.StartUnixSeconds, record.DurationMinutes, 0) is BadRequestResult, "Missing response version was accepted.");
+        await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted, record.StartUnixSeconds, record.DurationMinutes, record.ConversationVersion + 1);
+        Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Pending && !await db.UserNotifications.AnyAsync(), "Different version was accepted or notified.");
+        await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted, record.StartUnixSeconds, record.DurationMinutes, record.ConversationVersion);
         Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Accepted, "Tutor acceptance did not persist.");
         Require(await db.UserNotifications.CountAsync(x => x.RecipientUserId == "student-a" && x.Target == NotificationTarget.StudentBookings) == 1, "Student booking notice missing.");
-        Require(await Bookings(db, "student-c", AppRoles.Student).Cancel(record.Id, BookingStatus.Accepted, record.StartUnixSeconds, record.DurationMinutes) is NotFoundResult, "Another student cancelled the request.");
+        Require(await Bookings(db, "student-c", AppRoles.Student).Cancel(record.Id, BookingStatus.Accepted, record.StartUnixSeconds, record.DurationMinutes, record.ConversationVersion) is NotFoundResult, "Another student cancelled the request.");
     }
 }
 static async Task BookingRejectsOverlap()
@@ -1069,7 +1103,7 @@ static async Task BookingRejectsOverlap()
         db.BookingRequests.Add(new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = start, DurationMinutes = 60, Status = BookingStatus.Accepted });
         var pending = new BookingRequest { StudentUserId = "student-c", TutorUserId = "student-b", StartUnixSeconds = start + 1800, DurationMinutes = 60 };
         db.BookingRequests.Add(pending); await db.SaveChangesAsync();
-        await Bookings(db, "student-b", AppRoles.Tutor).Respond(pending.Id, BookingStatus.Accepted, pending.StartUnixSeconds, pending.DurationMinutes);
+        await Bookings(db, "student-b", AppRoles.Tutor).Respond(pending.Id, BookingStatus.Accepted, pending.StartUnixSeconds, pending.DurationMinutes, pending.ConversationVersion);
         Require((await db.BookingRequests.AsNoTracking().SingleAsync(x => x.Id == pending.Id)).Status == BookingStatus.Pending, "Overlapping request was accepted.");
     }
 }
@@ -1082,17 +1116,26 @@ static async Task BookingRescheduleResetsStatus()
         var booking = new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 7200, DurationMinutes = 60, Status = BookingStatus.Accepted };
         db.BookingRequests.Add(booking); await db.SaveChangesAsync();
         var future = DateTime.UtcNow.AddDays(3).ToString("yyyy-MM-dd'T'HH:mm", System.Globalization.CultureInfo.InvariantCulture);
-        var result = await Bookings(db, "student-a", AppRoles.Student).Reschedule(new RescheduleInput { Id = booking.Id, ExpectedStartUnixSeconds = booking.StartUnixSeconds, ExpectedDurationMinutes = booking.DurationMinutes, ExpectedStatus = booking.Status, StartUtc = future, DurationMinutes = 45 });
+        var result = await Bookings(db, "student-a", AppRoles.Student).Reschedule(new RescheduleInput { Id = booking.Id, ExpectedStartUnixSeconds = booking.StartUnixSeconds, ExpectedDurationMinutes = booking.DurationMinutes, ExpectedStatus = booking.Status, ExpectedConversationVersion = booking.ConversationVersion, StartUtc = future, DurationMinutes = 45 });
         Require(result is RedirectToActionResult, "Reschedule did not redirect.");
         var updated = await db.BookingRequests.AsNoTracking().SingleAsync();
         Require(updated.Status == BookingStatus.Pending && updated.DurationMinutes == 45, "Reschedule did not return request to pending.");
-        await Bookings(db, "student-b", AppRoles.Tutor).Respond(booking.Id, BookingStatus.Accepted, booking.StartUnixSeconds, booking.DurationMinutes);
+        await Bookings(db, "student-b", AppRoles.Tutor).Respond(booking.Id, BookingStatus.Accepted, booking.StartUnixSeconds, booking.DurationMinutes, booking.ConversationVersion);
         Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Pending, "Tutor accepted a different rescheduled time.");
-        await Bookings(db, "student-b", AppRoles.Tutor).Respond(booking.Id, BookingStatus.Accepted, updated.StartUnixSeconds, updated.DurationMinutes);
+        var noticesBeforeStaleResponse = await db.UserNotifications.CountAsync();
+        await Bookings(db, "student-b", AppRoles.Tutor).Respond(booking.Id, BookingStatus.Accepted, updated.StartUnixSeconds, updated.DurationMinutes, booking.ConversationVersion);
+        Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Pending && await db.UserNotifications.CountAsync() == noticesBeforeStaleResponse, "Stale booking version was accepted or notified.");
+        await Bookings(db, "student-b", AppRoles.Tutor).Respond(booking.Id, BookingStatus.Accepted, updated.StartUnixSeconds, updated.DurationMinutes, updated.ConversationVersion);
         Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Accepted, "Tutor could not accept the current time.");
-        await Bookings(db, "student-a", AppRoles.Student).Reschedule(new RescheduleInput { Id = booking.Id, ExpectedStartUnixSeconds = updated.StartUnixSeconds, ExpectedDurationMinutes = updated.DurationMinutes, ExpectedStatus = BookingStatus.Pending, StartUtc = future, DurationMinutes = 30 });
+        await Bookings(db, "student-a", AppRoles.Student).Reschedule(new RescheduleInput { Id = booking.Id, ExpectedStartUnixSeconds = updated.StartUnixSeconds, ExpectedDurationMinutes = updated.DurationMinutes, ExpectedStatus = BookingStatus.Pending, ExpectedConversationVersion = updated.ConversationVersion, StartUtc = future, DurationMinutes = 30 });
         var afterStaleEdit = await db.BookingRequests.AsNoTracking().SingleAsync();
         Require(afterStaleEdit.Status == BookingStatus.Accepted && afterStaleEdit.DurationMinutes == 45, "Stale reschedule overwrote the accepted request.");
+        // Simulate a changed-and-restored booking time/status with a newer conversation version.
+        await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.ConversationVersion, afterStaleEdit.ConversationVersion + 1));
+        var notificationCount = await db.UserNotifications.CountAsync();
+        await Bookings(db, "student-a", AppRoles.Student).Reschedule(new RescheduleInput { Id = booking.Id, ExpectedStartUnixSeconds = afterStaleEdit.StartUnixSeconds, ExpectedDurationMinutes = afterStaleEdit.DurationMinutes, ExpectedStatus = afterStaleEdit.Status, ExpectedConversationVersion = afterStaleEdit.ConversationVersion, StartUtc = future, DurationMinutes = 30 });
+        var afterAba = await db.BookingRequests.AsNoTracking().SingleAsync();
+        Require(afterAba.ConversationVersion == afterStaleEdit.ConversationVersion + 1 && afterAba.Status == BookingStatus.Accepted && afterAba.DurationMinutes == 45 && await db.UserNotifications.CountAsync() == notificationCount, "Stale version rescheduled a changed-and-restored booking.");
     }
 }
 static async Task BookingMessagePrivacy()
@@ -1134,11 +1177,11 @@ static async Task BookingMessagePrivacy()
         var thread = (await tutor.Thread(booking.Id) as ViewResult)?.Model as BookingConversationPage;
         Require(thread is not null && thread.Messages.Count == 2 && thread.Messages.Any(x => x.Id == sent.Id), "Tutor could not read accepted session message.");
         Require(await tutor.Delete(sent.Id, true) is NotFoundResult && await owner.Delete(sent.Id, false) is BadRequestResult, "Sender deletion protections failed.");
-        var reschedule = new RescheduleInput { Id = booking.Id, ExpectedStatus = BookingStatus.Accepted, ExpectedStartUnixSeconds = booking.StartUnixSeconds, ExpectedDurationMinutes = booking.DurationMinutes, StartUtc = DateTime.UtcNow.AddDays(2).ToString("yyyy-MM-dd'T'HH:mm", System.Globalization.CultureInfo.InvariantCulture), DurationMinutes = 30 };
+        var reschedule = new RescheduleInput { Id = booking.Id, ExpectedStatus = BookingStatus.Accepted, ExpectedStartUnixSeconds = booking.StartUnixSeconds, ExpectedDurationMinutes = booking.DurationMinutes, ExpectedConversationVersion = booking.ConversationVersion, StartUtc = DateTime.UtcNow.AddDays(2).ToString("yyyy-MM-dd'T'HH:mm", System.Globalization.CultureInfo.InvariantCulture), DurationMinutes = 30 };
         Require(await Bookings(db, "student-a", AppRoles.Student).Reschedule(reschedule) is RedirectToActionResult, "Reschedule failed.");
         var updated = await db.BookingRequests.AsNoTracking().SingleAsync(x => x.Id == booking.Id);
         Require(updated.ConversationVersion == 2 && updated.Status == BookingStatus.Pending && await owner.Thread(booking.Id) is NotFoundResult, "Reschedule did not close and rotate the thread.");
-        await Bookings(db, "student-b", AppRoles.Tutor).Respond(booking.Id, BookingStatus.Accepted, updated.StartUnixSeconds, updated.DurationMinutes);
+        await Bookings(db, "student-b", AppRoles.Tutor).Respond(booking.Id, BookingStatus.Accepted, updated.StartUnixSeconds, updated.DurationMinutes, updated.ConversationVersion);
         var newThread = (await tutor.Thread(booking.Id) as ViewResult)?.Model as BookingConversationPage;
         Require(newThread is not null && newThread.ConversationVersion == 2 && newThread.Messages.Count == 0, "Earlier conversation was visible after reacceptance.");
         Require(await owner.Send(booking.Id, 1, "Stale fictional text") is NotFoundResult, "Old form sent to the new conversation.");
