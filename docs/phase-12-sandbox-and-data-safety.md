@@ -1,6 +1,6 @@
 # Sandbox payment, validation and existing-data safety plan
 
-**Status: incomplete; source foundations are unwired and unverified.** This document does not authorise a migration, provider call, deployment or production use. The application currently cannot initiate or settle a payment. No existing database has been inspected, copied, changed or migrated for this work.
+**Status: incomplete; source foundations are unwired and unverified.** This document does not authorise a migration, provider call, deployment or production use. The application currently cannot initiate or settle a payment. The owner later reported inspecting legacy schema and making a new online backup with an integrity check on their Windows device; Arena has not accessed those files and no migration or restore test has been performed. See [legacy SQLite assessment](legacy-sqlite-assessment.md).
 
 ## Sandbox payment boundary
 
@@ -17,7 +17,7 @@
 
 ## Existing database: inventory before any change
 
-1. The owner must identify the exact existing database and the app/model version that created it. Do not search, open, copy or alter the older project/database without explicit permission. An `EnsureCreated` database has no EF migration baseline; it is not safe to apply a newly generated initial migration directly.
+1. The owner identified a legacy database and authorized an initial local schema inspection and backup; its exact source app/model version remains unknown. Further inspection, use or changes require an explicitly approved scope. An `EnsureCreated` database has no EF migration baseline; it is not safe to apply a newly generated initial migration directly.
 2. Plan a maintenance window and quiesce all writers. Obtain explicit approval to create a consistent backup through SQLite's backup facilities or a reviewed equivalent; include active WAL/SHM considerations. Verify a separate restore on an approved isolated destination. A copy of only a live main file is not a sufficient backup. Never delete, reset, deduplicate or overwrite the original to make an upgrade pass.
 3. On a separately approved disposable copy, compare the actual schema, indexes, foreign keys and table counts with the actual prior model. Record row counts and integrity/foreign-key check results without exporting personal data into logs or chat. There may be no single universal baseline: review each starting schema.
 4. Current source includes, among other later changes, profile preference/revision/per-creation identity, booking and booking-message conversation versions, `BookingMessages`, tutor rate decisions, sandbox snapshots/intents/evidence (including snapshot booking-version and nullable intent dispatch-claim columns), planning, practice, SOP, notification and community models. Some older databases may be missing multiple tables or columns. This list is not a substitute for inspecting the specific schema.
