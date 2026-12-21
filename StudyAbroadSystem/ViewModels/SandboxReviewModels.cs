@@ -10,6 +10,8 @@ public sealed class SandboxReviewRow
     public string TransactionId { get; init; } = "";
     public long AmountPaisa { get; init; }
     public BookingStatus BookingStatus { get; init; }
+    public bool SnapshotDoesNotMatchBooking { get; init; }
+    public bool BookingStartPassed { get; init; }
     public DateTimeOffset? ClaimedAtUtc { get; init; }
     public bool EvidenceRecorded { get; init; }
 }

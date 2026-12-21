@@ -30,6 +30,7 @@ public class SandboxReviewController(ApplicationDbContext db) : Controller
         var query = db.SandboxPaymentIntents.AsNoTracking().Where(i => eligible.Any() &&
             (i.DispatchClaimedAtUtc != null || db.SandboxValidationEvidence.Any(e => e.SandboxPaymentIntentId == i.Id)));
         if (beforeId.HasValue) query = query.Where(i => i.Id < beforeId.Value);
+        var nowSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var rows = await query.OrderByDescending(i => i.Id).Take(101).Select(i => new SandboxReviewRow
         {
             IntentId = i.Id,
@@ -37,6 +38,14 @@ public class SandboxReviewController(ApplicationDbContext db) : Controller
             TransactionId = i.TransactionId,
             AmountPaisa = i.Snapshot.AmountPaisa,
             BookingStatus = i.Booking.Status,
+            SnapshotDoesNotMatchBooking = i.BookingRequestId != i.Snapshot.BookingRequestId ||
+                i.Booking.StudentUserId != i.Snapshot.StudentUserId ||
+                i.Booking.TutorUserId != i.Snapshot.RateDecision.TutorUserId ||
+                i.Booking.Status != BookingStatus.Accepted ||
+                i.Booking.StartUnixSeconds != i.Snapshot.StartUnixSeconds ||
+                i.Booking.DurationMinutes != i.Snapshot.DurationMinutes ||
+                i.Booking.ConversationVersion != i.Snapshot.BookingVersion,
+            BookingStartPassed = i.Booking.StartUnixSeconds <= nowSeconds,
             ClaimedAtUtc = i.DispatchClaimedAtUtc,
             EvidenceRecorded = db.SandboxValidationEvidence.Any(e => e.SandboxPaymentIntentId == i.Id)
         }).ToListAsync();

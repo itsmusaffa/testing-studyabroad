@@ -1014,6 +1014,10 @@ static async Task SandboxReviewIsRestricted()
             new SandboxValidationEvidence { SandboxPaymentIntentId = intents[0].Id, ValidationId = "SYNTHETIC-VAL" },
             new SandboxValidationEvidence { SandboxPaymentIntentId = intents[101].Id, ValidationId = "SYNTHETIC-UNCLAIMED" });
         await db.SaveChangesAsync();
+        await db.BookingRequests.Where(x => x.Id == intents[0].BookingRequestId).ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Cancelled));
+        await db.BookingRequests.Where(x => x.Id == intents[1].BookingRequestId).ExecuteUpdateAsync(s => s.SetProperty(x => x.ConversationVersion, 2));
+        await db.BookingRequests.Where(x => x.Id == intents[2].BookingRequestId).ExecuteUpdateAsync(s => s.SetProperty(x => x.StartUnixSeconds, 1000000000L));
+        await db.SandboxPriceSnapshots.Where(x => x.Id == intents[2].SandboxPriceSnapshotId).ExecuteUpdateAsync(s => s.SetProperty(x => x.StartUnixSeconds, 1000000000L));
         static SandboxReviewController AsUser(ApplicationDbContext database, string id, string role)
         {
             var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, role)], "test")) };
@@ -1030,7 +1034,10 @@ static async Task SandboxReviewIsRestricted()
         Require(older is not null && older.Rows.Count == 2 && older.NextBeforeId is null, "Older review page was incomplete.");
         var all = first.Rows.Concat(older!.Rows).ToList();
         Require(all.Select(x => x.IntentId).Distinct().Count() == 102 && all.All(x => x.IntentId != intents[102].Id), "Review pages duplicated or included an unclaimed intent without evidence.");
-        Require(all.Any(x => x.IntentId == intents[0].Id && x.ClaimedAtUtc.HasValue && x.EvidenceRecorded), "Claimed review evidence was missing.");
+        Require(all.Any(x => x.IntentId == intents[0].Id && x.ClaimedAtUtc.HasValue && x.EvidenceRecorded && x.SnapshotDoesNotMatchBooking), "Cancelled booking or review evidence was missing.");
+        Require(all.Any(x => x.IntentId == intents[1].Id && x.SnapshotDoesNotMatchBooking), "Changed booking version was not flagged.");
+        Require(all.Any(x => x.IntentId == intents[2].Id && !x.SnapshotDoesNotMatchBooking && x.BookingStartPassed), "Matching but past booking was not flagged.");
+        Require(all.Any(x => x.IntentId == intents[3].Id && !x.SnapshotDoesNotMatchBooking && !x.BookingStartPassed), "Matching future booking was incorrectly flagged.");
         Require(all.Any(x => x.IntentId == intents[101].Id && !x.ClaimedAtUtc.HasValue && x.EvidenceRecorded), "Evidence with no dispatch claim was hidden.");
         await db.UserRoles.Where(x => x.UserId == "fictional-admin" && x.RoleId == "sandbox-admin").ExecuteDeleteAsync();
         Require(await admin.Index() is ForbidResult, "Removed Admin role accessed sandbox review.");

@@ -9,6 +9,9 @@
     <article class="detail-row"><div>
         <h2>Sandbox intent #@row.IntentId</h2>
         <p>Booking #@row.BookingId · Current booking status: @row.BookingStatus</p>
+        @if (row.SnapshotDoesNotMatchBooking) { <p>Review required: current booking details or status differ from the captured snapshot.</p> }
+        else { <p>Selected booking fields currently match the snapshot; this does not confirm eligibility or payment.</p> }
+        @if (row.BookingStartPassed) { <p>The booking's current start time has passed. Review before any action.</p> }
         <p>Transaction ID: <code>@row.TransactionId</code></p>
         <p>Snapshot amount: BDT @((row.AmountPaisa / 100m).ToString("F2", System.Globalization.CultureInfo.InvariantCulture))</p>
         @if (row.ClaimedAtUtc.HasValue) { <p>Claimed UTC: @(row.ClaimedAtUtc.Value.ToUniversalTime().ToString("u"))</p> }
