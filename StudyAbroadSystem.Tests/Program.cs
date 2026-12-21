@@ -1912,6 +1912,7 @@ static Task SecurityHeaderValues()
     headers["Referrer-Policy"] = "unsafe-url";
     ResponseSecurityHeaders.Apply(headers);
     Require(headers["Referrer-Policy"] == "no-referrer" && headers["X-Content-Type-Options"] == "nosniff", "Expected security header values were not applied.");
+    Require(headers["Content-Security-Policy"] == "default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'self'", "Expected local resource policy was not applied.");
     headers["Cache-Control"] = "public, max-age=3600";
     ResponseSecurityHeaders.ApplyDynamicCachePolicy(headers);
     Require(headers["Cache-Control"] == "no-store", "Dynamic cache policy did not replace a permissive value.");
