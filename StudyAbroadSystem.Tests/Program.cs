@@ -1055,6 +1055,15 @@ static async Task SandboxReviewIsRestricted()
         Require(all.Any(x => x.IntentId == intents[2].Id && !x.SnapshotDoesNotMatchBooking && x.BookingStartPassed), "Matching but past booking was not flagged.");
         Require(all.Any(x => x.IntentId == intents[3].Id && !x.SnapshotDoesNotMatchBooking && !x.BookingStartPassed), "Matching future booking was incorrectly flagged.");
         Require(all.Any(x => x.IntentId == intents[101].Id && !x.ClaimedAtUtc.HasValue && x.EvidenceRecorded), "Evidence with no dispatch claim was hidden.");
+        Require(all.All(x => !x.RateDecisionChanged), "Current synthetic rate decision was incorrectly flagged.");
+        await db.TutorRateDecisions.Where(x => x.Id == rate.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.HourlyRateBdt, 501));
+        var changedRate = (await admin.Index() as ViewResult)?.Model as SandboxReviewPage;
+        Require(changedRate is not null && changedRate.Rows.All(x => x.RateDecisionChanged), "Changed captured rate was not flagged.");
+        await db.TutorRateDecisions.Where(x => x.Id == rate.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.HourlyRateBdt, 500));
+        db.TutorRateDecisions.Add(new TutorRateDecision { TutorUserId = "student-b", ActorUserId = "fictional-admin", HourlyRateBdt = 500 });
+        await db.SaveChangesAsync();
+        var reapproved = (await admin.Index() as ViewResult)?.Model as SandboxReviewPage;
+        Require(reapproved is not null && reapproved.Rows.All(x => x.RateDecisionChanged), "Reapproval at the same rate was not flagged.");
         await db.UserRoles.Where(x => x.UserId == "fictional-admin" && x.RoleId == "sandbox-admin").ExecuteDeleteAsync();
         Require(await admin.Index() is ForbidResult, "Removed Admin role accessed sandbox review.");
         Require(typeof(SandboxReviewController).GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Admin), "Sandbox review has no Admin requirement.");

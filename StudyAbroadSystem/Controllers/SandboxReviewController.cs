@@ -45,6 +45,11 @@ public class SandboxReviewController(ApplicationDbContext db) : Controller
                 i.Booking.StartUnixSeconds != i.Snapshot.StartUnixSeconds ||
                 i.Booking.DurationMinutes != i.Snapshot.DurationMinutes ||
                 i.Booking.ConversationVersion != i.Snapshot.BookingVersion,
+            // A later decision (including revocation or reapproval of the same
+            // amount) requires review; comparing only the amount misses changes.
+            RateDecisionChanged = i.Snapshot.RateDecision.TutorUserId != i.Booking.TutorUserId ||
+                i.Snapshot.RateDecision.HourlyRateBdt != i.Snapshot.HourlyRateBdt ||
+                db.TutorRateDecisions.Any(r => r.TutorUserId == i.Booking.TutorUserId && r.Id > i.Snapshot.TutorRateDecisionId),
             BookingStartPassed = i.Booking.StartUnixSeconds <= nowSeconds,
             ClaimedAtUtc = i.DispatchClaimedAtUtc,
             EvidenceRecorded = db.SandboxValidationEvidence.Any(e => e.SandboxPaymentIntentId == i.Id)
