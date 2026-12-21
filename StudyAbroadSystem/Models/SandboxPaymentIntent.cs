@@ -11,4 +11,6 @@ public class SandboxPaymentIntent
     public SandboxPriceSnapshot Snapshot { get; set; } = null!;
     [Required, MaxLength(30)] public string TransactionId { get; set; } = "";
     public DateTimeOffset CreatedAtUtc { get; set; }
+    // A claim is an uncertain dispatch attempt, never a provider session or payment.
+    public DateTimeOffset? DispatchClaimedAtUtc { get; set; }
 }

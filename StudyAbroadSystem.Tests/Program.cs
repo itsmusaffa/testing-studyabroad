@@ -817,6 +817,21 @@ static async Task SandboxPriceSnapshotsAreScoped()
         var firstIntent = await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key);
         var replay = await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key);
         Require(firstIntent is not null && replay is not null && firstIntent.Id == replay.Id && firstIntent.TransactionId == replay.TransactionId, "Same snapshot did not return the same intent.");
+        Require(!await SandboxDispatchClaimService.TryClaimAsync(db, "student-b", firstIntent!.Id), "Another user claimed dispatch.");
+        await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.ConversationVersion, 2));
+        Require(!await SandboxDispatchClaimService.TryClaimAsync(db, "student-a", firstIntent.Id), "Stale booking version claimed dispatch.");
+        await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.ConversationVersion, 1));
+        await using (var tx = await db.Database.BeginTransactionAsync())
+        {
+            var rejectedTransaction = false;
+            try { await SandboxDispatchClaimService.TryClaimAsync(db, "student-a", firstIntent.Id); }
+            catch (InvalidOperationException) { rejectedTransaction = true; }
+            Require(rejectedTransaction, "Dispatch claim accepted caller transaction.");
+            await tx.RollbackAsync();
+        }
+        Require(await SandboxDispatchClaimService.TryClaimAsync(db, "student-a", firstIntent.Id), "Current intent was not claimed.");
+        Require(!await SandboxDispatchClaimService.TryClaimAsync(db, "student-a", firstIntent.Id), "Dispatch claim was repeated.");
+        Require((await db.SandboxPaymentIntents.AsNoTracking().SingleAsync()).DispatchClaimedAtUtc.HasValue, "Claim was not persisted.");
         await db.Users.Where(x => x.Id == "student-a").ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailConfirmed, false));
         Require(await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key) is null, "Unconfirmed student replayed an intent.");
         await db.Users.Where(x => x.Id == "student-a").ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailConfirmed, true));
