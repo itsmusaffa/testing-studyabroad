@@ -64,7 +64,7 @@ class VisualPreviewTests(unittest.TestCase):
                     self.ids.append(values["id"])
                 if tag == "main":
                     self.mains += 1
-        for path in ("/", "/Catalog/Index", "/Catalog/Programmes", "/Catalog/Scholarships"):
+        for path in ("/", "/Catalog/Index", "/Catalog/Programmes", "/Catalog/Scholarships", "/Catalog/Details", "/Catalog/Mentors"):
             body, _ = self.get(path)
             inventory = Inventory()
             inventory.feed(body)
@@ -78,7 +78,7 @@ class VisualPreviewTests(unittest.TestCase):
         self.assertIn("@media(prefers-reduced-motion:no-preference)", css)
         self.assertIn(".journey-art", css)
         self.assertIn("studyabroad-theme", theme)
-        for name in ("fictional-campus", "fictional-discover", "fictional-planning", "fictional-community"):
+        for name in ("fictional-campus", "fictional-discover", "fictional-planning", "fictional-community", "fictional-details", "fictional-mentors"):
             with urlopen(self.origin + f"/images/{name}.jpg", timeout=5) as response:
                 self.assertEqual(response.headers["Content-Type"], "image/jpeg")
                 self.assertTrue(response.read().startswith(b"\xff\xd8\xff"))
@@ -104,11 +104,28 @@ class VisualPreviewTests(unittest.TestCase):
             self.assertNotIn("@foreach", body)
             self.assertNotIn("asp-append-version=", body)
 
+    def test_detail_and_mentor_pages_use_real_view_hero_and_labeled_samples(self):
+        body, _ = self.get("/Catalog/Details")
+        self.assertIn("Sample University One", body)
+        self.assertIn('src="/images/fictional-details.jpg"', body)
+        self.assertIn("Sign in to save this sample institution", body)
+        self.assertIn("Sample Business Studies", body)
+        self.assertIn("Sample Study Award", body)
+        self.assertIn("STATIC DESIGN PREVIEW", body)
+        self.assertNotIn("@Model", body)
+        self.assertNotIn("User.IsInRole", body)
+        body, _ = self.get("/Catalog/Mentors")
+        self.assertIn("Meet your", body)
+        self.assertIn('src="/images/fictional-mentors.jpg"', body)
+        self.assertIn("Sample Mentor One", body)
+        self.assertIn("FICTIONAL IMAGE", body)
+        self.assertNotIn("@foreach", body)
+
     def test_non_home_links_do_not_pretend_backend_is_running(self):
         body, _ = self.get("/Account/Login")
         self.assertIn("actual ASP.NET application, accounts, database, email and payment are not running", body)
         self.assertIn('href="/"', body)
-        body, _ = self.get("/Catalog/Details")
+        body, _ = self.get("/Planning/Index")
         self.assertIn("actual ASP.NET application, accounts, database, email and payment are not running", body)
         body, _ = self.get("/../../README.md")
         self.assertNotIn("# StudyAbroadSystem", body)

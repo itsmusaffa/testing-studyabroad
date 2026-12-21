@@ -21,6 +21,8 @@ ASSETS = {
     "/images/fictional-discover.jpg": (ROOT / "StudyAbroadSystem/wwwroot/images/fictional-discover.jpg", "image/jpeg"),
     "/images/fictional-planning.jpg": (ROOT / "StudyAbroadSystem/wwwroot/images/fictional-planning.jpg", "image/jpeg"),
     "/images/fictional-community.jpg": (ROOT / "StudyAbroadSystem/wwwroot/images/fictional-community.jpg", "image/jpeg"),
+    "/images/fictional-details.jpg": (ROOT / "StudyAbroadSystem/wwwroot/images/fictional-details.jpg", "image/jpeg"),
+    "/images/fictional-mentors.jpg": (ROOT / "StudyAbroadSystem/wwwroot/images/fictional-mentors.jpg", "image/jpeg"),
 }
 
 HEADER = '''<header class="header"><div class="shell nav">
@@ -77,6 +79,44 @@ def catalogue_page(view_name: str, cards: tuple) -> str:
     return hero + '<section class="shell catalogue-section">' + body + '</section>'
 
 
+DETAIL_RESULTS = '''<section class="shell catalogue-section"><div class="catalogue-preview-note"><strong>STATIC DESIGN PREVIEW</strong> — these fixed sample rows stand in for database results in the running application.</div><div class="detail-layout"><div class="detail-programmes"><div class="home-kicker"><span class="kicker-dot"></span> SAMPLE PROGRAMMES</div><h2>What you could <em>study.</em></h2><div class="programme-list">{rows}</div></div><aside class="scholarship-aside"><div class="home-kicker"><span class="kicker-dot"></span> SAMPLE OPPORTUNITIES</div><h2>Scholarships</h2>{items}<p class="muted">Always verify real institutions, programmes and funding directly with their providers.</p></aside></div></section>'''
+
+PROGRAMME_ROW = '<article class="programme-row"><div><h3>{title}</h3><p>{meta} · Fictional sample</p></div><span aria-hidden="true">↗</span></article>'
+SCHOLARSHIP_ITEM = '<div class="scholarship-item"><strong>{title}</strong><span>Fictional example; no award is offered.</span></div>'
+MENTOR_CARD = '<article class="mentor-card"><div class="mentor-avatar" aria-hidden="true">✳</div><div><h3>{title}</h3><p class="mentor-specialty">{meta}</p><p class="muted">Fictional profile · not available for contact</p></div></article>'
+
+
+def details_page() -> str:
+    view = static_view("StudyAbroadSystem/Views/Catalog/Details.cshtml")
+    view = view.replace("@Model.Country.Name.ToUpperInvariant()", "SAMPLE COUNTRY")
+    view = view.replace("@Model.Name", "Sample University One")
+    view = view.replace("@Model.City", "Sample city")
+    view = view.replace('@Model.Id', '1')
+    view = re.sub(r'<div class="detail-actions">.*?</div>',
+                  '<div class="detail-actions"><p class="detail-signin"><a href="/Account/Login">Sign in to save this sample institution</a></p></div>',
+                  view, count=1, flags=re.S)
+    hero = view.split('<section class="shell catalogue-section"', 1)[0]
+    rows = "".join(PROGRAMME_ROW.format(title=t, meta=m) for t, m in (
+        ("Sample Business Studies", "Undergraduate"),
+        ("Sample Computing Studies", "Postgraduate"),
+    ))
+    items = SCHOLARSHIP_ITEM.format(title="Sample Study Award") * 2
+    return hero + DETAIL_RESULTS.format(rows=rows, items=items)
+
+
+def mentors_page() -> str:
+    view = static_view("StudyAbroadSystem/Views/Catalog/Mentors.cshtml")
+    hero = view.split('<section class="shell catalogue-section"', 1)[0]
+    cards = "".join(MENTOR_CARD.format(title=t, meta=m) for t, m in (
+        ("Sample Mentor One", "Sample specialty"),
+        ("Sample Mentor Two", "Sample specialty"),
+        ("Sample Mentor Three", "Sample specialty"),
+    ))
+    note = '<div class="catalogue-preview-note"><strong>STATIC DESIGN PREVIEW</strong> — these fixed sample cards stand in for database results in the running application.</div>'
+    head = '<div class="catalogue-results-head"><div><div class="home-kicker"><span class="kicker-dot"></span> SAMPLE MENTORS</div><h2>Meet your <em>mentors.</em></h2></div></div>'
+    return hero + '<section class="shell catalogue-section">' + note + head + '<div class="mentor-grid">' + cards + '</div></section>'
+
+
 def document(content: str) -> bytes:
     page = '''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>StudyAbroad · visual preview</title><script src="/js/theme.js"></script><link rel="stylesheet" href="/css/site.css"></head><body><a class="skip" href="#main">Skip to content</a>'''
     page += NOTICE + HEADER + '<main id="main">' + content + '</main>' + FAQ + FOOTER + '</body></html>'
@@ -108,6 +148,10 @@ class PreviewHandler(BaseHTTPRequestHandler):
         elif path in CATALOGUE_ROUTES:
             view_name, cards = CATALOGUE_ROUTES[path]
             self.send_content(document(catalogue_page(view_name, cards)), "text/html; charset=utf-8")
+        elif path == "/Catalog/Details":
+            self.send_content(document(details_page()), "text/html; charset=utf-8")
+        elif path == "/Catalog/Mentors":
+            self.send_content(document(mentors_page()), "text/html; charset=utf-8")
         else:
             info = '''<section class="shell section"><div class="home-kicker"><span class="kicker-dot"></span> VISUAL PREVIEW</div><h1>This is just a preview.</h1><p>This local preview displays the homepage design only. The actual ASP.NET application, accounts, database, email and payment are not running here.</p><a class="button home-primary" href="/">Return to homepage <span aria-hidden="true">↗</span></a></section>'''
             self.send_content(document(info), "text/html; charset=utf-8")
