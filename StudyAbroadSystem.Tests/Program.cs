@@ -794,6 +794,9 @@ static async Task SandboxPriceSnapshotsAreScoped()
     await using (connection) await using (db)
     {
         var tutor = await db.Users.SingleAsync(x => x.Id == "student-b"); tutor.EmailConfirmed = true;
+        (await db.Users.SingleAsync(x => x.Id == "student-a")).EmailConfirmed = true;
+        db.Roles.Add(new IdentityRole { Id = "snapshot-student-role", Name = AppRoles.Student, NormalizedName = "STUDENT" });
+        db.UserRoles.Add(new IdentityUserRole<string> { UserId = "student-a", RoleId = "snapshot-student-role" });
         db.TutorProfiles.Add(new TutorProfile { UserId = tutor.Id, DisplayName = "Fictional tutor", HourlyRateBdt = 999 });
         db.Roles.Add(new IdentityRole { Id = "snapshot-tutor-role", Name = AppRoles.Tutor, NormalizedName = "TUTOR" });
         db.UserRoles.Add(new IdentityUserRole<string> { UserId = tutor.Id, RoleId = "snapshot-tutor-role" });
@@ -803,6 +806,9 @@ static async Task SandboxPriceSnapshotsAreScoped()
         db.BookingRequests.Add(booking); db.TutorRateDecisions.Add(rate); await db.SaveChangesAsync();
         Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-b", booking.Id, rate.Id, booking.StartUnixSeconds, 30, 1) is null, "A different user captured a snapshot.");
         Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 31, 1) is null, "Stale booking duration was accepted.");
+        await db.UserRoles.Where(x => x.UserId == "student-a" && x.RoleId == "snapshot-student-role").ExecuteDeleteAsync();
+        Require(await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30, 1) is null, "Student without role captured a snapshot.");
+        await db.Database.ExecuteSqlRawAsync("INSERT INTO AspNetUserRoles (UserId, RoleId) VALUES ('student-a', 'snapshot-student-role')");
         var key = await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30, 1);
         Require(key is not null, "Current owned booking could not be captured.");
         var snapshot = await db.SandboxPriceSnapshots.AsNoTracking().SingleAsync();
@@ -811,6 +817,9 @@ static async Task SandboxPriceSnapshotsAreScoped()
         var firstIntent = await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key);
         var replay = await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key);
         Require(firstIntent is not null && replay is not null && firstIntent.Id == replay.Id && firstIntent.TransactionId == replay.TransactionId, "Same snapshot did not return the same intent.");
+        await db.Users.Where(x => x.Id == "student-a").ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailConfirmed, false));
+        Require(await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key) is null, "Unconfirmed student replayed an intent.");
+        await db.Users.Where(x => x.Id == "student-a").ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailConfirmed, true));
         var anotherKey = await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30, 1);
         Require(anotherKey is not null && await SandboxPaymentIntentService.PrepareAsync(db, "student-a", anotherKey) is null, "A different snapshot created a second intent for one booking.");
         Require(await db.SandboxPaymentIntents.CountAsync() == 1, "Duplicate intents were persisted.");
@@ -1048,11 +1057,22 @@ static async Task BookingHistoryPagination()
         Require(await student.MyRequests(0) is BadRequestResult && await tutor.Inbox(0) is BadRequestResult, "Invalid booking cursor was accepted.");
     }
 }
+static async Task EnableBookingActors(ApplicationDbContext db)
+{
+    (await db.Users.SingleAsync(x => x.Id == "student-a")).EmailConfirmed = true;
+    (await db.Users.SingleAsync(x => x.Id == "student-b")).EmailConfirmed = true;
+    db.Roles.AddRange(new IdentityRole { Id = "booking-student", Name = AppRoles.Student, NormalizedName = "STUDENT" },
+        new IdentityRole { Id = "booking-tutor", Name = AppRoles.Tutor, NormalizedName = "TUTOR" });
+    db.UserRoles.AddRange(new IdentityUserRole<string> { UserId = "student-a", RoleId = "booking-student" },
+        new IdentityUserRole<string> { UserId = "student-b", RoleId = "booking-tutor" });
+    await db.SaveChangesAsync();
+}
 static async Task BookingCancelCompletionSnapshots()
 {
     var (connection, db) = await Setup();
     await using (connection) await using (db)
     {
+        await EnableBookingActors(db);
         db.Users.Add(new ApplicationUser { Id = "student-c", UserName = "c@example.invalid" });
         db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor" });
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -1061,6 +1081,12 @@ static async Task BookingCancelCompletionSnapshots()
         db.BookingRequests.AddRange(future, past); await db.SaveChangesAsync();
         var student = Bookings(db, "student-a", AppRoles.Student);
         var tutor = Bookings(db, "student-b", AppRoles.Tutor);
+        await db.UserRoles.Where(x => x.UserId == "student-a" && x.RoleId == "booking-student").ExecuteDeleteAsync();
+        Require(await student.Cancel(future.Id, BookingStatus.Accepted, future.StartUnixSeconds, 60, future.ConversationVersion) is NotFoundResult, "Removed Student role cancelled a booking.");
+        await db.Database.ExecuteSqlRawAsync("INSERT INTO AspNetUserRoles (UserId, RoleId) VALUES ('student-a', 'booking-student')");
+        await db.Users.Where(x => x.Id == "student-b").ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailConfirmed, false));
+        Require(await tutor.Complete(past.Id, past.StartUnixSeconds, 60, past.ConversationVersion) is NotFoundResult, "Unconfirmed tutor completed a booking.");
+        await db.Users.Where(x => x.Id == "student-b").ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailConfirmed, true));
         Require(await student.Cancel(future.Id, BookingStatus.Pending, future.StartUnixSeconds, 60, future.ConversationVersion) is NotFoundResult, "Stale booking status was cancelled.");
         Require(await student.Cancel(future.Id, BookingStatus.Accepted, future.StartUnixSeconds + 60, 60, future.ConversationVersion) is NotFoundResult, "Stale booking time was cancelled.");
         Require(await student.Cancel(future.Id, BookingStatus.Accepted, future.StartUnixSeconds, 30, future.ConversationVersion) is NotFoundResult, "Stale booking duration was cancelled.");
@@ -1083,6 +1109,7 @@ static async Task BookingOwnerAndState()
     var (connection, db) = await Setup();
     await using (connection) await using (db)
     {
+        await EnableBookingActors(db);
         db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor", IsDiscoverable = true });
         db.Users.Add(new ApplicationUser { Id = "student-c", UserName = "c@example.invalid" });
         await db.SaveChangesAsync();
@@ -1090,6 +1117,10 @@ static async Task BookingOwnerAndState()
         db.BookingRequests.Add(record); await db.SaveChangesAsync();
         await Bookings(db, "student-c", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted, record.StartUnixSeconds, record.DurationMinutes, record.ConversationVersion);
         Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Pending, "Another tutor changed the request.");
+        await db.UserRoles.Where(x => x.UserId == "student-b" && x.RoleId == "booking-tutor").ExecuteDeleteAsync();
+        await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted, record.StartUnixSeconds, record.DurationMinutes, record.ConversationVersion);
+        Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Pending && !await db.UserNotifications.AnyAsync(), "Removed tutor role responded or notified.");
+        await db.Database.ExecuteSqlRawAsync("INSERT INTO AspNetUserRoles (UserId, RoleId) VALUES ('student-b', 'booking-tutor')");
         Require(await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Cancelled, record.StartUnixSeconds, record.DurationMinutes, record.ConversationVersion) is BadRequestResult, "Invalid decision was accepted.");
         Require(await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted, record.StartUnixSeconds, record.DurationMinutes, 0) is BadRequestResult, "Missing response version was accepted.");
         await Bookings(db, "student-b", AppRoles.Tutor).Respond(record.Id, BookingStatus.Accepted, record.StartUnixSeconds, record.DurationMinutes, record.ConversationVersion + 1);
@@ -1105,6 +1136,7 @@ static async Task BookingRejectsOverlap()
     var (connection, db) = await Setup();
     await using (connection) await using (db)
     {
+        await EnableBookingActors(db);
         db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor", IsDiscoverable = true });
         db.Users.Add(new ApplicationUser { Id = "student-c", UserName = "c@example.invalid" });
         await db.SaveChangesAsync();
@@ -1121,10 +1153,15 @@ static async Task BookingRescheduleResetsStatus()
     var (connection, db) = await Setup();
     await using (connection) await using (db)
     {
+        await EnableBookingActors(db);
         db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor", IsDiscoverable = true }); await db.SaveChangesAsync();
         var booking = new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 7200, DurationMinutes = 60, Status = BookingStatus.Accepted };
         db.BookingRequests.Add(booking); await db.SaveChangesAsync();
         var future = DateTime.UtcNow.AddDays(3).ToString("yyyy-MM-dd'T'HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+        await db.Users.Where(x => x.Id == "student-a").ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailConfirmed, false));
+        await Bookings(db, "student-a", AppRoles.Student).Reschedule(new RescheduleInput { Id = booking.Id, ExpectedStartUnixSeconds = booking.StartUnixSeconds, ExpectedDurationMinutes = booking.DurationMinutes, ExpectedStatus = booking.Status, ExpectedConversationVersion = booking.ConversationVersion, StartUtc = future, DurationMinutes = 45 });
+        Require((await db.BookingRequests.AsNoTracking().SingleAsync()).Status == BookingStatus.Accepted && !await db.UserNotifications.AnyAsync(), "Unconfirmed student rescheduled or notified.");
+        await db.Users.Where(x => x.Id == "student-a").ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailConfirmed, true));
         var result = await Bookings(db, "student-a", AppRoles.Student).Reschedule(new RescheduleInput { Id = booking.Id, ExpectedStartUnixSeconds = booking.StartUnixSeconds, ExpectedDurationMinutes = booking.DurationMinutes, ExpectedStatus = booking.Status, ExpectedConversationVersion = booking.ConversationVersion, StartUtc = future, DurationMinutes = 45 });
         Require(result is RedirectToActionResult, "Reschedule did not redirect.");
         var updated = await db.BookingRequests.AsNoTracking().SingleAsync();

@@ -15,7 +15,7 @@ parameters = {
     "key": "key", "now": "created", "bookingId": "booking", "ownerId": "owner",
     "(int)BookingStatus.Accepted": "accepted", "nowSeconds": "now",
     "expectedStartUnixSeconds": "expected_start", "expectedDurationMinutes": "expected_duration",
-    "expectedRateDecisionId": "expected_rate", "expectedBookingVersion": "expected_version", "AppRoles.Tutor": "tutor_role",
+    "expectedRateDecisionId": "expected_rate", "expectedBookingVersion": "expected_version", "AppRoles.Tutor": "tutor_role", "AppRoles.Student": "student_role",
 }
 found = re.findall(r"\{([^{}]+)\}", sql)
 assert set(found) == set(parameters), "unexpected interpolation placeholders"
@@ -29,17 +29,23 @@ with sqlite3.connect(":memory:") as db:
     CREATE TABLE AspNetRoles (Id TEXT PRIMARY KEY, Name TEXT NOT NULL);
     CREATE TABLE AspNetUserRoles (UserId TEXT NOT NULL, RoleId TEXT NOT NULL);
     CREATE TABLE SandboxPriceSnapshots (Id INTEGER PRIMARY KEY, SnapshotKey TEXT NOT NULL UNIQUE, BookingRequestId INTEGER NOT NULL, BookingVersion INTEGER NOT NULL, StudentUserId TEXT NOT NULL, TutorRateDecisionId INTEGER NOT NULL, StartUnixSeconds INTEGER NOT NULL, DurationMinutes INTEGER NOT NULL, HourlyRateBdt INTEGER NOT NULL, AmountPaisa INTEGER NOT NULL, CreatedAtUtc TEXT NOT NULL);
-    INSERT INTO AspNetUsers VALUES ('fictional-tutor', 1);
-    INSERT INTO AspNetRoles VALUES ('fictional-role', 'Tutor');
-    INSERT INTO AspNetUserRoles VALUES ('fictional-tutor', 'fictional-role');
+    INSERT INTO AspNetUsers VALUES ('fictional-tutor', 1), ('fictional-student', 1);
+    INSERT INTO AspNetRoles VALUES ('fictional-role', 'Tutor'), ('student-role', 'Student');
+    INSERT INTO AspNetUserRoles VALUES ('fictional-tutor', 'fictional-role'), ('fictional-student', 'student-role');
     INSERT INTO BookingRequests VALUES (1, 'fictional-student', 'fictional-tutor', 2, 2000, 30, 1);
     INSERT INTO TutorRateDecisions VALUES (1, 'fictional-tutor', 500);
     """)
     args = dict(key="a" * 32, created="fictional timestamp", booking=1, owner="fictional-student",
-                accepted=2, now=1000, expected_start=2000, expected_duration=30, expected_rate=1, expected_version=1, tutor_role="Tutor")
+                accepted=2, now=1000, expected_start=2000, expected_duration=30, expected_rate=1, expected_version=1, tutor_role="Tutor", student_role="Student")
     assert db.execute(sql, {**args, "owner": "fictional-other"}).rowcount == 0
     assert db.execute(sql, {**args, "expected_duration": 31}).rowcount == 0
     assert db.execute(sql, {**args, "expected_version": 2}).rowcount == 0
+    db.execute("UPDATE AspNetUsers SET EmailConfirmed = 0 WHERE Id = 'fictional-student'")
+    assert db.execute(sql, args).rowcount == 0
+    db.execute("UPDATE AspNetUsers SET EmailConfirmed = 1 WHERE Id = 'fictional-student'")
+    db.execute("DELETE FROM AspNetUserRoles WHERE UserId = 'fictional-student'")
+    assert db.execute(sql, args).rowcount == 0
+    db.execute("INSERT INTO AspNetUserRoles VALUES ('fictional-student', 'student-role')")
     assert db.execute(sql, args).rowcount == 1
     snapshot = db.execute("SELECT StudentUserId, TutorRateDecisionId, HourlyRateBdt, AmountPaisa FROM SandboxPriceSnapshots").fetchone()
     assert snapshot == ("fictional-student", 1, 500, 25000)

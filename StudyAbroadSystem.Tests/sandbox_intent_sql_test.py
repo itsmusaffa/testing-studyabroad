@@ -9,14 +9,14 @@ assert match, "intent SQL not found"
 sql = match.group(1)
 parameters = {"transactionId": "transaction", "now": "created", "snapshotKey": "snapshot",
               "ownerId": "owner", "(int)BookingStatus.Accepted": "accepted", "nowSeconds": "now",
-              "AppRoles.Tutor": "tutor_role"}
+              "AppRoles.Tutor": "tutor_role", "AppRoles.Student": "student_role"}
 assert set(re.findall(r"\{([^{}]+)\}", sql)) == set(parameters), "unexpected SQL placeholders"
 sql = re.sub(r"\{([^{}]+)\}", lambda m: ":" + parameters[m.group(1)], sql)
 lookup_match = re.search(r'FromSqlInterpolated\(\$@"(.*?)"\)', source, re.S)
 assert lookup_match, "intent lookup SQL not found"
 lookup = lookup_match.group(1)
 lookup_parameters = {"snapshotKey": "snapshot", "ownerId": "owner", "(int)BookingStatus.Accepted": "accepted",
-                     "lookupSeconds": "now", "AppRoles.Tutor": "tutor_role"}
+                     "lookupSeconds": "now", "AppRoles.Tutor": "tutor_role", "AppRoles.Student": "student_role"}
 assert set(re.findall(r"\{([^{}]+)\}", lookup)) == set(lookup_parameters), "unexpected lookup placeholders"
 lookup = re.sub(r"\{([^{}]+)\}", lambda m: ":" + lookup_parameters[m.group(1)], lookup)
 
@@ -29,21 +29,33 @@ with sqlite3.connect(":memory:") as db:
     CREATE TABLE AspNetUserRoles (UserId TEXT, RoleId TEXT);
     CREATE TABLE SandboxPriceSnapshots (Id INTEGER PRIMARY KEY, SnapshotKey TEXT UNIQUE, BookingRequestId INTEGER, BookingVersion INTEGER, StudentUserId TEXT, TutorRateDecisionId INTEGER, StartUnixSeconds INTEGER, DurationMinutes INTEGER, HourlyRateBdt INTEGER, AmountPaisa INTEGER);
     CREATE TABLE SandboxPaymentIntents (Id INTEGER PRIMARY KEY, BookingRequestId INTEGER UNIQUE, SandboxPriceSnapshotId INTEGER, TransactionId TEXT UNIQUE, CreatedAtUtc TEXT);
-    INSERT INTO AspNetUsers VALUES ('fictional-tutor', 1);
-    INSERT INTO AspNetRoles VALUES ('fictional-role', 'Tutor');
-    INSERT INTO AspNetUserRoles VALUES ('fictional-tutor', 'fictional-role');
+    INSERT INTO AspNetUsers VALUES ('fictional-tutor', 1), ('fictional-student', 1);
+    INSERT INTO AspNetRoles VALUES ('fictional-role', 'Tutor'), ('student-role', 'Student');
+    INSERT INTO AspNetUserRoles VALUES ('fictional-tutor', 'fictional-role'), ('fictional-student', 'student-role');
     INSERT INTO BookingRequests VALUES (1, 'fictional-student', 'fictional-tutor', 2, 2000, 30, 1);
     INSERT INTO TutorRateDecisions VALUES (1, 'fictional-tutor', 500);
     INSERT INTO SandboxPriceSnapshots VALUES (1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 1, 'fictional-student', 1, 2000, 30, 500, 25000);
     INSERT INTO SandboxPriceSnapshots VALUES (2, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 1, 1, 'fictional-student', 1, 2000, 30, 500, 25000);
     """)
     args = dict(transaction="fictional-transaction-1", created="fictional timestamp", snapshot="a" * 32,
-                owner="fictional-student", accepted=2, now=1000, tutor_role="Tutor")
+                owner="fictional-student", accepted=2, now=1000, tutor_role="Tutor", student_role="Student")
     assert db.execute(sql, {**args, "owner": "fictional-other"}).rowcount == 0
+    db.execute("UPDATE AspNetUsers SET EmailConfirmed = 0 WHERE Id = 'fictional-student'")
+    assert db.execute(sql, args).rowcount == 0
+    db.execute("UPDATE AspNetUsers SET EmailConfirmed = 1 WHERE Id = 'fictional-student'")
+    db.execute("DELETE FROM AspNetUserRoles WHERE UserId = 'fictional-student'")
+    assert db.execute(sql, args).rowcount == 0
+    db.execute("INSERT INTO AspNetUserRoles VALUES ('fictional-student', 'student-role')")
     assert db.execute(sql, args).rowcount == 1
     assert db.execute(sql, {**args, "transaction": "fictional-transaction-2"}).rowcount == 0
     assert db.execute(sql, {**args, "transaction": "fictional-transaction-3", "snapshot": "b" * 32}).rowcount == 0
     assert db.execute("SELECT BookingRequestId, SandboxPriceSnapshotId, TransactionId FROM SandboxPaymentIntents").fetchall() == [(1, 1, "fictional-transaction-1")]
+    db.execute("UPDATE AspNetUsers SET EmailConfirmed = 0 WHERE Id = 'fictional-student'")
+    assert not db.execute(lookup, args).fetchall()
+    db.execute("UPDATE AspNetUsers SET EmailConfirmed = 1 WHERE Id = 'fictional-student'")
+    db.execute("DELETE FROM AspNetUserRoles WHERE UserId = 'fictional-student'")
+    assert not db.execute(lookup, args).fetchall()
+    db.execute("INSERT INTO AspNetUserRoles VALUES ('fictional-student', 'student-role')")
     assert len(db.execute(lookup, args).fetchall()) == 1
     assert not db.execute(lookup, {**args, "owner": "fictional-other"}).fetchall()
     assert not db.execute(lookup, {**args, "snapshot": "b" * 32}).fetchall()
@@ -55,7 +67,7 @@ with sqlite3.connect(":memory:") as db:
     db.execute("UPDATE AspNetUsers SET EmailConfirmed = 0 WHERE Id = 'fictional-tutor'")
     assert not db.execute(lookup, args).fetchall()
     db.execute("UPDATE AspNetUsers SET EmailConfirmed = 1 WHERE Id = 'fictional-tutor'")
-    db.execute("DELETE FROM AspNetUserRoles")
+    db.execute("DELETE FROM AspNetUserRoles WHERE UserId = 'fictional-tutor'")
     assert not db.execute(lookup, args).fetchall()
     db.execute("INSERT INTO AspNetUserRoles VALUES ('fictional-tutor', 'fictional-role')")
     assert not db.execute(lookup, {**args, "now": 2000}).fetchall()

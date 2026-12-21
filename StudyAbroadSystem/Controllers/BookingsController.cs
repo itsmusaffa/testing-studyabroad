@@ -99,7 +99,8 @@ public class BookingsController(ApplicationDbContext db) : Controller
         if (!ModelState.IsValid || id < 1 || expectedStartUnixSeconds < 1 || expectedDurationMinutes is < 1 or > 1440 || expectedConversationVersion < 1 || (decision != BookingStatus.Accepted && decision != BookingStatus.Declined)) return BadRequest();
         var now = DateTimeOffset.UtcNow; var nowSeconds = now.ToUnixTimeSeconds();
         // A tutor must respond to the time they actually saw, not a subsequent reschedule.
-        var candidates = db.BookingRequests.Where(x => x.Id == id && x.TutorUserId == tutorId && x.Status == BookingStatus.Pending && x.StartUnixSeconds == expectedStartUnixSeconds && x.DurationMinutes == expectedDurationMinutes && x.ConversationVersion == expectedConversationVersion);
+        var candidates = db.BookingRequests.Where(x => x.Id == id && x.TutorUserId == tutorId && x.Status == BookingStatus.Pending && x.StartUnixSeconds == expectedStartUnixSeconds && x.DurationMinutes == expectedDurationMinutes && x.ConversationVersion == expectedConversationVersion &&
+            db.Users.Any(u => u.Id == tutorId && u.EmailConfirmed && db.UserRoles.Any(ur => ur.UserId == u.Id && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Tutor))));
         if (decision == BookingStatus.Accepted)
             candidates = candidates.Where(x => x.StartUnixSeconds > nowSeconds && !db.BookingRequests.Any(other => other.Id != x.Id && other.TutorUserId == tutorId && other.Status == BookingStatus.Accepted && other.StartUnixSeconds < x.StartUnixSeconds + x.DurationMinutes * 60L && x.StartUnixSeconds < other.StartUnixSeconds + other.DurationMinutes * 60L));
         // One atomic update checks owner, current state and overlapping accepted sessions.
@@ -118,7 +119,8 @@ public class BookingsController(ApplicationDbContext db) : Controller
         var now = DateTimeOffset.UtcNow;
         // Accepted requests return to pending; the earlier accepted time is released.
         await using var transaction = await db.Database.BeginTransactionAsync();
-        var changed = await db.BookingRequests.Where(x => x.Id == input.Id && x.StudentUserId == id && x.Status == input.ExpectedStatus && x.StartUnixSeconds == input.ExpectedStartUnixSeconds && x.DurationMinutes == input.ExpectedDurationMinutes && x.ConversationVersion == input.ExpectedConversationVersion && x.ConversationVersion < int.MaxValue)
+        var changed = await db.BookingRequests.Where(x => x.Id == input.Id && x.StudentUserId == id && x.Status == input.ExpectedStatus && x.StartUnixSeconds == input.ExpectedStartUnixSeconds && x.DurationMinutes == input.ExpectedDurationMinutes && x.ConversationVersion == input.ExpectedConversationVersion && x.ConversationVersion < int.MaxValue &&
+            db.Users.Any(u => u.Id == id && u.EmailConfirmed && db.UserRoles.Any(ur => ur.UserId == u.Id && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Student))))
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.StartUnixSeconds, start).SetProperty(x => x.DurationMinutes, input.DurationMinutes).SetProperty(x => x.Status, BookingStatus.Pending).SetProperty(x => x.ConversationVersion, x => x.ConversationVersion + 1).SetProperty(x => x.UpdatedAtUtc, now));
         if (changed != 1)
         {
@@ -137,7 +139,8 @@ public class BookingsController(ApplicationDbContext db) : Controller
         if (!ModelState.IsValid || id < 1 || (expectedStatus != BookingStatus.Pending && expectedStatus != BookingStatus.Accepted) || expectedStartUnixSeconds < 1 || expectedDurationMinutes is < 1 or > 1440 || expectedConversationVersion < 1) return BadRequest();
         var student = User.IsInRole(AppRoles.Student); var tutor = User.IsInRole(AppRoles.Tutor); var now = DateTimeOffset.UtcNow;
         await using var transaction = await db.Database.BeginTransactionAsync();
-        var changed = await db.BookingRequests.Where(x => x.Id == id && x.Status == expectedStatus && x.StartUnixSeconds == expectedStartUnixSeconds && x.DurationMinutes == expectedDurationMinutes && x.ConversationVersion == expectedConversationVersion && ((student && x.StudentUserId == userId) || (tutor && x.TutorUserId == userId)))
+        var changed = await db.BookingRequests.Where(x => x.Id == id && x.Status == expectedStatus && x.StartUnixSeconds == expectedStartUnixSeconds && x.DurationMinutes == expectedDurationMinutes && x.ConversationVersion == expectedConversationVersion && ((student && x.StudentUserId == userId && db.Users.Any(u => u.Id == userId && u.EmailConfirmed && db.UserRoles.Any(ur => ur.UserId == u.Id && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Student)))) ||
+             (tutor && x.TutorUserId == userId && db.Users.Any(u => u.Id == userId && u.EmailConfirmed && db.UserRoles.Any(ur => ur.UserId == u.Id && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Tutor))))))
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Cancelled).SetProperty(x => x.UpdatedAtUtc, now));
         if (changed != 1) return NotFound();
         var parties = await db.BookingRequests.AsNoTracking().Where(x => x.Id == id).Select(x => new { x.TutorUserId, x.StudentUserId }).SingleAsync();
@@ -154,7 +157,8 @@ public class BookingsController(ApplicationDbContext db) : Controller
         var now = DateTimeOffset.UtcNow;
         var nowSeconds = now.ToUnixTimeSeconds();
         await using var transaction = await db.Database.BeginTransactionAsync();
-        var changed = await db.BookingRequests.Where(x => x.Id == id && x.TutorUserId == userId && x.Status == BookingStatus.Accepted && x.StartUnixSeconds == expectedStartUnixSeconds && x.DurationMinutes == expectedDurationMinutes && x.ConversationVersion == expectedConversationVersion && x.StartUnixSeconds + x.DurationMinutes * 60L <= nowSeconds)
+        var changed = await db.BookingRequests.Where(x => x.Id == id && x.TutorUserId == userId && x.Status == BookingStatus.Accepted && x.StartUnixSeconds == expectedStartUnixSeconds && x.DurationMinutes == expectedDurationMinutes && x.ConversationVersion == expectedConversationVersion && x.StartUnixSeconds + x.DurationMinutes * 60L <= nowSeconds &&
+            db.Users.Any(u => u.Id == userId && u.EmailConfirmed && db.UserRoles.Any(ur => ur.UserId == u.Id && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Tutor))))
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, BookingStatus.Completed).SetProperty(x => x.UpdatedAtUtc, now));
         if (changed != 1) return NotFound();
         var studentId = await db.BookingRequests.AsNoTracking().Where(x => x.Id == id && x.TutorUserId == userId).Select(x => x.StudentUserId).SingleAsync();
