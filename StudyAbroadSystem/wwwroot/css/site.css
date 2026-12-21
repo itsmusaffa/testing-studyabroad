@@ -76,3 +76,8 @@ h1,h2{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-ser
 .catalog-card,.feature,.auth-card{box-shadow:0 8px 30px #17283808}.catalog-card h3,.feature h3,.detail-row h3{font-family:system-ui,sans-serif;font-weight:650;letter-spacing:-.035em}.badge{border-radius:999px}.card-icon,.avatar{border-radius:14px}.search-form{gap:16px;padding:24px;margin-bottom:45px}.auth-card{padding:42px}.detail-row{border-color:var(--home-border)}
 input[type=radio]{display:inline-block;width:auto;min-height:0;padding:0;accent-color:#a4742d}input[type=checkbox]{accent-color:#a4742d}button:disabled{cursor:not-allowed;opacity:.6}
 @media(max-width:520px){.auth-card{padding:28px}.page-heading{padding:55px 0}}
+/* Locally stored, fictional AI-generated campus artwork. */
+.journey-image{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center 60%;z-index:0}
+.journey-art::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,#1b2c2410 20%,#1b2c2455 100%);pointer-events:none;z-index:1}
+.journey-tag,.journey-card,.art-coordinate{z-index:2}.art-coordinate{color:#fff;text-shadow:0 1px 6px #172920a0}
+@media(prefers-reduced-motion:no-preference){.journey-image{animation:photo-breathe 18s ease-in-out infinite alternate}@keyframes photo-breathe{from{transform:scale(1)}to{transform:scale(1.055)}}}

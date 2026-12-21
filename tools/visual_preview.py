@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ASSETS = {
     "/css/site.css": (ROOT / "StudyAbroadSystem/wwwroot/css/site.css", "text/css; charset=utf-8"),
     "/js/theme.js": (ROOT / "StudyAbroadSystem/wwwroot/js/theme.js", "text/javascript; charset=utf-8"),
+    "/images/fictional-campus.jpg": (ROOT / "StudyAbroadSystem/wwwroot/images/fictional-campus.jpg", "image/jpeg"),
 }
 
 HEADER = '''<header class="header"><div class="shell nav">
@@ -31,6 +32,7 @@ def home_view() -> str:
     view = (ROOT / "StudyAbroadSystem/Views/Home/Index.cshtml").read_text(encoding="utf-8")
     view = re.sub(r'^@\{[^\n]*\}\s*', '', view, count=1)
     view = re.sub(r'asp-controller="([A-Za-z]+)"\s+asp-action="([A-Za-z]+)"', r'href="/\1/\2"', view)
+    view = view.replace('src="~/images/', 'src="/images/').replace(' asp-append-version="true"', '')
     return view
 
 
@@ -49,7 +51,11 @@ class PreviewHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'self'")
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def do_HEAD(self) -> None:
+        self.do_GET()
 
     def do_GET(self) -> None:
         path = urlsplit(self.path).path

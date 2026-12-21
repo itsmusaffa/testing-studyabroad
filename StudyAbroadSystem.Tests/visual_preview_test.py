@@ -5,7 +5,7 @@ import importlib.util
 from pathlib import Path
 import threading
 import unittest
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location("visual_preview", ROOT / "tools/visual_preview.py")
@@ -39,6 +39,9 @@ class VisualPreviewTests(unittest.TestCase):
         self.assertIn('aria-label="FAQ help"', body)
         self.assertIn('href="/Catalog/Index"', body)
         self.assertIn('href="#system-map"', body)
+        self.assertIn('src="/images/fictional-campus.jpg"', body)
+        self.assertIn('campus image is AI-generated', body)
+        self.assertNotIn("asp-append-version=", body)
         self.assertNotIn("asp-controller=", body)
         self.assertNotIn("@{", body)
         self.assertEqual(headers["Cache-Control"], "no-store")
@@ -68,6 +71,12 @@ class VisualPreviewTests(unittest.TestCase):
         self.assertIn("@media(prefers-reduced-motion:no-preference)", css)
         self.assertIn(".journey-art", css)
         self.assertIn("studyabroad-theme", theme)
+        with urlopen(self.origin + "/images/fictional-campus.jpg", timeout=5) as response:
+            self.assertEqual(response.headers["Content-Type"], "image/jpeg")
+            self.assertTrue(response.read().startswith(b"\xff\xd8\xff"))
+        with urlopen(Request(self.origin + "/images/fictional-campus.jpg", method="HEAD"), timeout=5) as response:
+            self.assertEqual(response.headers["Content-Type"], "image/jpeg")
+            self.assertEqual(response.read(), b"")
 
     def test_non_home_links_do_not_pretend_backend_is_running(self):
         body, _ = self.get("/Catalog/Index")
