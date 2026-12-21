@@ -81,3 +81,8 @@ input[type=radio]{display:inline-block;width:auto;min-height:0;padding:0;accent-
 .journey-art::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,#1b2c2410 20%,#1b2c2455 100%);pointer-events:none;z-index:1}
 .journey-tag,.journey-card,.art-coordinate{z-index:2}.art-coordinate{color:#fff;text-shadow:0 1px 6px #172920a0}
 @media(prefers-reduced-motion:no-preference){.journey-image{animation:photo-breathe 18s ease-in-out infinite alternate}@keyframes photo-breathe{from{transform:scale(1)}to{transform:scale(1.055)}}}
+/* Fictional AI-generated editorial images; local assets, no remote tracking. */
+.path-photo{height:150px;margin:16px 0 20px;border-radius:13px;overflow:hidden;background:#d6dfd7}.path-photo img{display:block;width:100%;height:100%;object-fit:cover;object-position:center;transition:transform .5s ease}.path-plan .path-photo img{object-position:center 56%}
+@media(prefers-reduced-motion:no-preference){.path-card:hover .path-photo img{transform:scale(1.045)}}
+@media(max-width:700px){.path-photo{height:190px}}
+@media(max-width:460px){.path-photo{height:160px}}

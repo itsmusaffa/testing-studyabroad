@@ -16,6 +16,9 @@ ASSETS = {
     "/css/site.css": (ROOT / "StudyAbroadSystem/wwwroot/css/site.css", "text/css; charset=utf-8"),
     "/js/theme.js": (ROOT / "StudyAbroadSystem/wwwroot/js/theme.js", "text/javascript; charset=utf-8"),
     "/images/fictional-campus.jpg": (ROOT / "StudyAbroadSystem/wwwroot/images/fictional-campus.jpg", "image/jpeg"),
+    "/images/fictional-discover.jpg": (ROOT / "StudyAbroadSystem/wwwroot/images/fictional-discover.jpg", "image/jpeg"),
+    "/images/fictional-planning.jpg": (ROOT / "StudyAbroadSystem/wwwroot/images/fictional-planning.jpg", "image/jpeg"),
+    "/images/fictional-community.jpg": (ROOT / "StudyAbroadSystem/wwwroot/images/fictional-community.jpg", "image/jpeg"),
 }
 
 HEADER = '''<header class="header"><div class="shell nav">

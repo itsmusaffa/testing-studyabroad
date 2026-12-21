@@ -39,8 +39,9 @@ class VisualPreviewTests(unittest.TestCase):
         self.assertIn('aria-label="FAQ help"', body)
         self.assertIn('href="/Catalog/Index"', body)
         self.assertIn('href="#system-map"', body)
-        self.assertIn('src="/images/fictional-campus.jpg"', body)
-        self.assertIn('campus image is AI-generated', body)
+        for name in ("fictional-campus", "fictional-discover", "fictional-planning", "fictional-community"):
+            self.assertIn(f'src="/images/{name}.jpg"', body)
+        self.assertIn('images are AI-generated', body)
         self.assertNotIn("asp-append-version=", body)
         self.assertNotIn("asp-controller=", body)
         self.assertNotIn("@{", body)
@@ -71,9 +72,10 @@ class VisualPreviewTests(unittest.TestCase):
         self.assertIn("@media(prefers-reduced-motion:no-preference)", css)
         self.assertIn(".journey-art", css)
         self.assertIn("studyabroad-theme", theme)
-        with urlopen(self.origin + "/images/fictional-campus.jpg", timeout=5) as response:
-            self.assertEqual(response.headers["Content-Type"], "image/jpeg")
-            self.assertTrue(response.read().startswith(b"\xff\xd8\xff"))
+        for name in ("fictional-campus", "fictional-discover", "fictional-planning", "fictional-community"):
+            with urlopen(self.origin + f"/images/{name}.jpg", timeout=5) as response:
+                self.assertEqual(response.headers["Content-Type"], "image/jpeg")
+                self.assertTrue(response.read().startswith(b"\xff\xd8\xff"))
         with urlopen(Request(self.origin + "/images/fictional-campus.jpg", method="HEAD"), timeout=5) as response:
             self.assertEqual(response.headers["Content-Type"], "image/jpeg")
             self.assertEqual(response.read(), b"")
