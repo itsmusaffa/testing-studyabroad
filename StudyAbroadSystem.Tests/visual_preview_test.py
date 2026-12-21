@@ -42,6 +42,11 @@ class VisualPreviewTests(unittest.TestCase):
         for name in ("fictional-campus", "fictional-discover", "fictional-planning", "fictional-community"):
             self.assertIn(f'src="/images/{name}.jpg"', body)
         self.assertIn('images are AI-generated', body)
+        self.assertNotIn("YOUR WORLD", body)
+        self.assertNotIn("POSSIBILITY PROJECT", body)
+        self.assertNotIn("NEXT-YOU", body)
+        self.assertIn("Your next<br /><em>chapter.</em>", body)
+        self.assertIn("AI-generated fictional campus", body)
         self.assertNotIn("asp-append-version=", body)
         self.assertNotIn("asp-controller=", body)
         self.assertNotIn("@{", body)
