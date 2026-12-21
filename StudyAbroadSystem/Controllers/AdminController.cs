@@ -12,14 +12,23 @@ namespace StudyAbroadSystem.Controllers;
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public class AdminController(ApplicationDbContext db, UserManager<ApplicationUser> users, RoleManager<IdentityRole> roles) : Controller
 {
-    [HttpGet] public async Task<IActionResult> Index(string? q)
+    [HttpGet] public async Task<IActionResult> Index(string? q, string? afterId = null)
     {
+        if (!ModelState.IsValid || (afterId is not null && (afterId.Length == 0 || afterId.Length > 450))) return BadRequest();
         q = q?.Trim();
         if (q?.Length > 100) q = q[..100];
         var query = db.Users.AsNoTracking().AsQueryable();
         if (!string.IsNullOrEmpty(q)) query = query.Where(x => x.Email != null && x.Email.Contains(q));
+        // An ID cursor gives a deterministic order even for duplicate or missing
+        // email addresses; new accounts may appear on either side of the cursor.
+        if (afterId is not null) query = query.Where(x => string.Compare(x.Id, afterId) > 0);
         ViewBag.Query = q;
-        var accounts = await query.OrderBy(x => x.Email).Take(50).ToListAsync();
+        ViewBag.HasCursor = afterId is not null;
+        var accounts = await query.OrderBy(x => x.Id).Take(51)
+            .Select(x => new AdminAccountRow { Id = x.Id, Email = x.Email, EmailConfirmed = x.EmailConfirmed }).ToListAsync();
+        var hasMore = accounts.Count > 50;
+        if (hasMore) accounts.RemoveAt(50);
+        ViewBag.NextAfterId = hasMore ? accounts[^1].Id : null;
         var ids = accounts.Select(x => x.Id).ToArray();
         ViewBag.AlumniProfiles = await db.AlumniProfiles.AsNoTracking().Where(x => ids.Contains(x.UserId)).ToDictionaryAsync(x => x.UserId);
         ViewBag.TutorProfiles = await db.TutorProfiles.AsNoTracking().Where(x => ids.Contains(x.UserId)).ToDictionaryAsync(x => x.UserId);

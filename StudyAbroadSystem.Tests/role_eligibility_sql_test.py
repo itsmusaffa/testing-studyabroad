@@ -14,7 +14,7 @@ def sql_from(name, mapping):
     assert set(re.findall(r"\{([^{}]+)\}", sql)) == set(mapping), "unexpected SQL placeholders"
     return re.sub(r"\{([^{}]+)\}", lambda m: ":" + mapping[m.group(1)], sql)
 
-booking_sql = sql_from("Bookings", {"userId": "student", "start": "start", "input.DurationMinutes": "duration", "(int)BookingStatus.Pending": "pending", "now": "now", "input.TutorUserId": "target", "AppRoles.Tutor": "role"})
+booking_sql = sql_from("Bookings", {"userId": "student", "start": "start", "input.DurationMinutes": "duration", "(int)BookingStatus.Pending": "pending", "now": "now", "input.TutorUserId": "target", "AppRoles.Tutor": "role", "AppRoles.Student": "student_role"})
 alumni_sql = sql_from("Alumni", {"id": "student", "(int)ConnectStatus.Pending": "pending", "now": "now", "alumniUserId": "target", "AppRoles.Alumni": "role"})
 with sqlite3.connect(":memory:") as db:
     db.executescript("""
@@ -26,12 +26,12 @@ with sqlite3.connect(":memory:") as db:
     CREATE TABLE BookingRequests (Id INTEGER PRIMARY KEY, StudentUserId TEXT, TutorUserId TEXT, StartUnixSeconds INTEGER, DurationMinutes INTEGER, Status INTEGER, CreatedAtUtc TEXT, UpdatedAtUtc TEXT);
     CREATE TABLE ConnectRequests (Id INTEGER PRIMARY KEY, StudentUserId TEXT, AlumniUserId TEXT, Status INTEGER, CreatedAtUtc TEXT, UpdatedAtUtc TEXT);
     CREATE UNIQUE INDEX active_connection ON ConnectRequests(StudentUserId, AlumniUserId) WHERE Status IN (1,2);
-    INSERT INTO AspNetUsers VALUES ('fictional-tutor', 1), ('fictional-alumni', 1);
-    INSERT INTO AspNetRoles VALUES ('tutor-role', 'Tutor'), ('alumni-role', 'Alumni');
+    INSERT INTO AspNetUsers VALUES ('fictional-tutor', 1), ('fictional-alumni', 1), ('fictional-student', 1);
+    INSERT INTO AspNetRoles VALUES ('tutor-role', 'Tutor'), ('alumni-role', 'Alumni'), ('student-role', 'Student');
     INSERT INTO TutorProfiles VALUES ('fictional-tutor', 1);
     INSERT INTO AlumniProfiles VALUES ('fictional-alumni', 1);
     """)
-    booking = dict(student="fictional-student", start=2000, duration=60, pending=1, now="fictional time", target="fictional-tutor", role="Tutor")
+    booking = dict(student="fictional-student", start=2000, duration=60, pending=1, now="fictional time", target="fictional-tutor", role="Tutor", student_role="Student")
     alumni = dict(student="fictional-student", pending=1, now="fictional time", target="fictional-alumni", role="Alumni")
     assert db.execute(booking_sql, booking).rowcount == 0
     assert db.execute(alumni_sql, alumni).rowcount == 0
@@ -39,7 +39,14 @@ with sqlite3.connect(":memory:") as db:
     db.execute("UPDATE AspNetUsers SET EmailConfirmed = 0 WHERE Id = 'fictional-tutor'")
     assert db.execute(booking_sql, booking).rowcount == 0
     db.execute("UPDATE AspNetUsers SET EmailConfirmed = 1 WHERE Id = 'fictional-tutor'")
+    assert db.execute(booking_sql, booking).rowcount == 0
+    db.execute("INSERT INTO AspNetUserRoles VALUES ('fictional-student','student-role')")
+    db.execute("UPDATE AspNetUsers SET EmailConfirmed = 0 WHERE Id = 'fictional-student'")
+    assert db.execute(booking_sql, booking).rowcount == 0
+    db.execute("UPDATE AspNetUsers SET EmailConfirmed = 1 WHERE Id = 'fictional-student'")
     assert db.execute(booking_sql, booking).rowcount == 1
+    db.execute("DELETE FROM AspNetUserRoles WHERE UserId = 'fictional-student'")
+    assert db.execute(booking_sql, booking).rowcount == 0
     assert db.execute(alumni_sql, alumni).rowcount == 1
     try:
         db.execute(alumni_sql, alumni)

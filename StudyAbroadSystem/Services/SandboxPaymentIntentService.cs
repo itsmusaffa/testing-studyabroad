@@ -34,6 +34,9 @@ public static class SandboxPaymentIntentService
               AND s.[AmountPaisa] = ((r.[HourlyRateBdt] * 100 * b.[DurationMinutes] + 30) / 60) AND s.[AmountPaisa] BETWEEN 1000 AND 50000000
               AND u.[EmailConfirmed] = 1 AND EXISTS (SELECT 1 FROM [AspNetUserRoles] AS ur INNER JOIN [AspNetRoles] AS role ON role.[Id] = ur.[RoleId]
                       WHERE ur.[UserId] = b.[TutorUserId] AND role.[Name] = {AppRoles.Tutor})
+              AND EXISTS (SELECT 1 FROM [AspNetUsers] AS student INNER JOIN [AspNetUserRoles] AS sur ON sur.[UserId] = student.[Id]
+                          INNER JOIN [AspNetRoles] AS sr ON sr.[Id] = sur.[RoleId]
+                          WHERE student.[Id] = {ownerId} AND student.[EmailConfirmed] = 1 AND sr.[Name] = {AppRoles.Student})
             ON CONFLICT([BookingRequestId]) DO NOTHING", cancellationToken);
         // Recheck all snapshot and booking predicates on replay; a failed INSERT must not
         // return an intent whose booking, rate, confirmation or tutor role has since changed.
@@ -51,7 +54,10 @@ public static class SandboxPaymentIntentService
               AND r.[HourlyRateBdt] BETWEEN 1 AND 1000000 AND r.[HourlyRateBdt] = s.[HourlyRateBdt]
               AND s.[AmountPaisa] = ((r.[HourlyRateBdt] * 100 * b.[DurationMinutes] + 30) / 60) AND s.[AmountPaisa] BETWEEN 1000 AND 50000000
               AND u.[EmailConfirmed] = 1 AND EXISTS (SELECT 1 FROM [AspNetUserRoles] AS ur INNER JOIN [AspNetRoles] AS role ON role.[Id] = ur.[RoleId]
-                      WHERE ur.[UserId] = b.[TutorUserId] AND role.[Name] = {AppRoles.Tutor})")
+                      WHERE ur.[UserId] = b.[TutorUserId] AND role.[Name] = {AppRoles.Tutor})
+              AND EXISTS (SELECT 1 FROM [AspNetUsers] AS student INNER JOIN [AspNetUserRoles] AS sur ON sur.[UserId] = student.[Id]
+                          INNER JOIN [AspNetRoles] AS sr ON sr.[Id] = sur.[RoleId]
+                          WHERE student.[Id] = {ownerId} AND student.[EmailConfirmed] = 1 AND sr.[Name] = {AppRoles.Student})")
             .AsNoTracking().SingleOrDefaultAsync(cancellationToken);
     }
 }

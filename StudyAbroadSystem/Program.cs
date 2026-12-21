@@ -51,6 +51,18 @@ if (!app.Environment.IsDevelopment())
 }
 app.UseHttpsRedirection();
 app.UseStaticFiles();
+// Dynamic pages share a layout that can contain account-specific navigation. Avoid
+// storing anonymous or signed-in endpoint responses in shared caches. Static
+// files and HTTPS redirects handled above retain their own caching behavior.
+app.Use(async (context, next) =>
+{
+    context.Response.OnStarting(() =>
+    {
+        ResponseSecurityHeaders.ApplyDynamicCachePolicy(context.Response.Headers);
+        return Task.CompletedTask;
+    });
+    await next();
+});
 app.UseRouting();
 app.UseRateLimiter();
 app.UseAuthentication();
