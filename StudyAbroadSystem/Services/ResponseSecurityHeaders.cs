@@ -10,4 +10,11 @@ public static class ResponseSecurityHeaders
         headers["X-Content-Type-Options"] = "nosniff";
         headers["Referrer-Policy"] = "no-referrer";
     }
+
+    // Applied just before dynamic responses start, overriding less restrictive
+    // downstream policies. This cannot erase caches or copies already stored.
+    public static void ApplyDynamicCachePolicy(IHeaderDictionary headers)
+    {
+        headers["Cache-Control"] = "no-store";
+    }
 }
