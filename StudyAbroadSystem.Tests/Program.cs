@@ -1067,6 +1067,18 @@ static async Task SandboxSessionIsFailClosed()
     Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Non-default redirect port was accepted.");
     handler.Body = ok.Replace("https://sandbox.sslcommerz.com/EasyCheckOut/synthetic", "https://sandbox.sslcommerz.com/EasyCheckOut/synthetic#fragment");
     Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Redirect fragment was accepted.");
+    handler.Body = ok.Replace("/EasyCheckOut/synthetic", "/other/redirect");
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Unrelated same-host path was accepted.");
+    handler.Body = ok.Replace("/EasyCheckOut/synthetic", "/EasyCheckOut/");
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Empty sandbox checkout path was accepted.");
+    handler.Body = ok.Replace("/EasyCheckOut/synthetic", "/EasyCheckOut/%2fredirect");
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Escaped checkout path was accepted.");
+    handler.Body = ok.Replace("/EasyCheckOut/synthetic", "/EasyCheckOut/../redirect");
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Path outside checkout was accepted after normalization.");
+    handler.Body = ok.Replace("/EasyCheckOut/synthetic", "/EasyCheckOutOther/synthetic");
+    Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Lookalike checkout path was accepted.");
+    handler.Body = ok.Replace("/EasyCheckOut/synthetic", "/EasyCheckOut/synthetic?session=fictional");
+    Require((await Create()).Outcome == SandboxSessionOutcome.ReadyForSandboxRedirect, "Synthetic sandbox checkout query was rejected.");
     handler.Body = "invalid json";
     Require((await Create()).Outcome == SandboxSessionOutcome.Unknown, "Malformed response was accepted.");
     handler.Body = new string('x', 65537);

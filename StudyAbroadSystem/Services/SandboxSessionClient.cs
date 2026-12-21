@@ -95,15 +95,24 @@ public sealed class SandboxSessionClient : IDisposable
             foreach (var property in root.EnumerateObject()) if (!names.Add(property.Name)) return new(SandboxSessionOutcome.Unknown);
             if (!Text(root, "status", out var status) || status != "SUCCESS" ||
                 !Text(root, "sessionkey", out var sessionKey) || !SafeId(sessionKey, 128) ||
-                !Text(root, "GatewayPageURL", out var url) || url.Length > 2048 || !Uri.TryCreate(url, UriKind.Absolute, out var gateway) ||
+                !Text(root, "GatewayPageURL", out var url) || url.Length > 2048 || url.Any(char.IsControl) || url.Contains('\\') ||
+                !Uri.TryCreate(url, UriKind.Absolute, out var gateway) ||
                 gateway.Scheme != Uri.UriSchemeHttps || gateway.IdnHost != "sandbox.sslcommerz.com" || !gateway.IsDefaultPort ||
-                !string.IsNullOrEmpty(gateway.UserInfo) || !string.IsNullOrEmpty(gateway.Fragment))
+                !string.IsNullOrEmpty(gateway.UserInfo) || !string.IsNullOrEmpty(gateway.Fragment) || !SafeGatewayPath(gateway))
                 return new(SandboxSessionOutcome.Unknown);
             return new(SandboxSessionOutcome.ReadyForSandboxRedirect, gateway);
         }
         catch (JsonException) { return new(SandboxSessionOutcome.Unknown); }
     }
 
+    // Conservative provisional path constraint: actual provider URLs and any
+    // subsequent redirects require independent verification before integration.
+    private static bool SafeGatewayPath(Uri uri)
+    {
+        const string prefix = "/EasyCheckOut/";
+        var path = uri.AbsolutePath;
+        return path.StartsWith(prefix, StringComparison.Ordinal) && path.Length > prefix.Length && !path.Contains('%');
+    }
     private static bool SafeOrigin(Uri? uri) => uri is not null && uri.IsAbsoluteUri && uri.Scheme == Uri.UriSchemeHttps &&
         uri.HostNameType == UriHostNameType.Dns && uri.IsDefaultPort && uri.AbsolutePath == "/" &&
         uri.IdnHost != "localhost" && !uri.IdnHost.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase) &&
