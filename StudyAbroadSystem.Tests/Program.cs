@@ -883,7 +883,10 @@ static async Task SandboxPriceSnapshotsAreScoped()
         Require(await Process(spoofed) == SandboxEvidenceResult.Rejected && !await db.SandboxValidationEvidence.AnyAsync(), "Callback fields overrode mismatched provider amount.");
         Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.Rejected && !await db.SandboxValidationEvidence.AnyAsync(), "Incorrect amount created evidence.");
         handler.Body = Payload("FICTIONAL-VAL", risk: "1");
-        Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.NeedsReview && !await db.SandboxValidationEvidence.AnyAsync(), "Risky response created evidence.");
+        Require(await Process(spoofed) == SandboxEvidenceResult.NeedsReview && !await db.SandboxValidationEvidence.AnyAsync(), "Risky response created evidence.");
+        handler.StatusCode = System.Net.HttpStatusCode.ServiceUnavailable;
+        Require(await Process(spoofed) == SandboxEvidenceResult.Unavailable && !await db.SandboxValidationEvidence.AnyAsync(), "Unavailable validation created evidence.");
+        handler.StatusCode = System.Net.HttpStatusCode.OK;
         handler.Body = Payload("FICTIONAL-VAL");
         handler.BeforeResponse = async () => { await db.SandboxPriceSnapshots.Where(x => x.Id == snapshot.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.AmountPaisa, 25100L)); };
         Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.Rejected && !await db.SandboxValidationEvidence.AnyAsync(), "Changed snapshot produced evidence.");
@@ -893,13 +896,13 @@ static async Task SandboxPriceSnapshotsAreScoped()
         Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.Rejected && !await db.SandboxValidationEvidence.AnyAsync(), "Changed snapshot rate produced evidence.");
         handler.BeforeResponse = null;
         await db.SandboxPriceSnapshots.Where(x => x.Id == snapshot.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.HourlyRateBdt, 500));
-        Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.RecordedForReview, "Matching synthetic evidence was not recorded for review.");
+        Require(await Process(spoofed) == SandboxEvidenceResult.RecordedForReview && await db.SandboxValidationEvidence.CountAsync() == 1, "Matching synthetic evidence was not recorded for review.");
         handler.Body = Payload("FICTIONAL-VAL", status: "VALIDATED");
         Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.Duplicate, "Duplicate evidence was not idempotent.");
         var conflictingCallbackFields = Callback(("tran_id", firstIntent!.TransactionId), ("val_id", "FICTIONAL-VAL"), ("status", "FAILED"), ("amount", "0.01"));
         Require(await Process(conflictingCallbackFields) == SandboxEvidenceResult.Duplicate && await db.SandboxValidationEvidence.CountAsync() == 1, "Callback fields changed provider-validated evidence.");
         handler.Body = Payload("OTHER-VAL");
-        Require(await Record("OTHER-VAL") == SandboxEvidenceResult.Conflict && await db.SandboxValidationEvidence.CountAsync() == 1, "Conflicting validation created evidence.");
+        Require(await Process(Callback(("tran_id", firstIntent!.TransactionId), ("val_id", "OTHER-VAL"))) == SandboxEvidenceResult.Conflict && await db.SandboxValidationEvidence.CountAsync() == 1, "Conflicting validation created evidence.");
         // Simulate a reschedule that returns to the same visible time and duration.
         await db.BookingRequests.Where(x => x.Id == booking.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.ConversationVersion, 2));
         Require(await SandboxPaymentIntentService.PrepareAsync(db, "student-a", key) is null, "Snapshot replay survived a booking-version change.");
