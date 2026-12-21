@@ -51,6 +51,7 @@ await Run("fictional sandbox estimates use current approved rates and booking ow
 await Run("sandbox validation rejects untrusted or inconsistent provider responses", SandboxValidationIsFailClosed);
 await Run("unwired sandbox callback parser rejects ambiguous identifiers", SandboxCallbackParsing);
 await Run("sandbox snapshots and inert intents enforce ownership and repeat handling", SandboxPriceSnapshotsAreScoped);
+await Run("sandbox claim review is restricted and paginated", SandboxReviewIsRestricted);
 await Run("sandbox session client rejects unsafe redirects and ambiguous responses", SandboxSessionIsFailClosed);
 await Run("local FAQ returns no invented answer for unknown search", FaqUnknownReturnsEmpty);
 await Run("booking state changes require the owning tutor", BookingOwnerAndState);
@@ -988,6 +989,48 @@ static async Task SandboxValidationIsFailClosed()
     Require(await Validate() == SandboxValidationResult.Unavailable, "Redirect was accepted.");
     var calls = handler.Calls;
     Require(await validator.ValidateAsync("synthetic-store", "synthetic-secret", "../invalid", "SYNTHETIC-TXN", 1234) == SandboxValidationResult.Rejected && handler.Calls == calls, "Invalid ID caused a request.");
+}
+static async Task SandboxReviewIsRestricted()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        db.Users.Add(new ApplicationUser { Id = "fictional-admin", UserName = "admin@example.invalid", EmailConfirmed = false });
+        db.Roles.Add(new IdentityRole { Id = "sandbox-admin", Name = AppRoles.Admin, NormalizedName = "ADMIN" });
+        db.UserRoles.Add(new IdentityUserRole<string> { UserId = "fictional-admin", RoleId = "sandbox-admin" });
+        db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor" });
+        var rate = new TutorRateDecision { TutorUserId = "student-b", ActorUserId = "fictional-admin", HourlyRateBdt = 500 };
+        db.TutorRateDecisions.Add(rate);
+        var intents = new List<SandboxPaymentIntent>();
+        for (var i = 0; i < 102; i++)
+        {
+            var booking = new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = 2000000000, DurationMinutes = 30, Status = BookingStatus.Accepted };
+            var snapshot = new SandboxPriceSnapshot { Booking = booking, BookingVersion = 1, SnapshotKey = Guid.NewGuid().ToString("N"), StudentUserId = "student-a", RateDecision = rate, StartUnixSeconds = booking.StartUnixSeconds, DurationMinutes = 30, HourlyRateBdt = 500, AmountPaisa = 25000 };
+            intents.Add(new SandboxPaymentIntent { Booking = booking, Snapshot = snapshot, TransactionId = $"SYNTHETIC-{i}", DispatchClaimedAtUtc = i == 101 ? null : DateTimeOffset.UtcNow });
+        }
+        db.SandboxPaymentIntents.AddRange(intents);
+        await db.SaveChangesAsync();
+        db.SandboxValidationEvidence.Add(new SandboxValidationEvidence { SandboxPaymentIntentId = intents[0].Id, ValidationId = "SYNTHETIC-VAL" });
+        await db.SaveChangesAsync();
+        static SandboxReviewController AsUser(ApplicationDbContext database, string id, string role)
+        {
+            var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, role)], "test")) };
+            return new SandboxReviewController(database) { ControllerContext = new ControllerContext { HttpContext = context } };
+        }
+        Require(await AsUser(db, "student-a", AppRoles.Student).Index() is ForbidResult, "Non-admin accessed sandbox review.");
+        var admin = AsUser(db, "fictional-admin", AppRoles.Admin);
+        Require(await admin.Index() is ForbidResult, "Unconfirmed admin accessed sandbox review.");
+        await db.Users.Where(x => x.Id == "fictional-admin").ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailConfirmed, true));
+        Require(await admin.Index(0) is BadRequestResult, "Invalid review cursor was accepted.");
+        var first = (await admin.Index() as ViewResult)?.Model as SandboxReviewPage;
+        Require(first is not null && first.Rows.Count == 100 && first.NextBeforeId.HasValue && first.Rows.All(x => x.ClaimedAtUtc.HasValue) && first.Rows.All(x => x.IntentId != intents[101].Id), "First claimed-intent page was incomplete or included an unclaimed intent.");
+        var older = (await admin.Index(first!.NextBeforeId) as ViewResult)?.Model as SandboxReviewPage;
+        Require(older is not null && older.Rows.Count == 1 && older.Rows[0].IntentId == intents[0].Id && older.Rows[0].EvidenceRecorded && older.NextBeforeId is null, "Older claim or review-only evidence was missing.");
+        await db.UserRoles.Where(x => x.UserId == "fictional-admin" && x.RoleId == "sandbox-admin").ExecuteDeleteAsync();
+        Require(await admin.Index() is ForbidResult, "Removed Admin role accessed sandbox review.");
+        Require(typeof(SandboxReviewController).GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Admin), "Sandbox review has no Admin requirement.");
+        Require(Attribute.IsDefined(typeof(SandboxReviewController), typeof(ResponseCacheAttribute)), "Sandbox review has no no-store declaration.");
+    }
 }
 static async Task SandboxSessionIsFailClosed()
 {
