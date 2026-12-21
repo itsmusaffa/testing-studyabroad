@@ -917,6 +917,16 @@ static async Task SandboxValidationIsFailClosed()
     Require(await Validate() == SandboxValidationResult.Review, "Unknown risk was accepted.");
     handler.Body = ok.Replace("\"currency_amount\":\"12.34\"", "\"currency_amount\":\"12.34\",\"CURRENCY_AMOUNT\":\"999.00\"");
     Require(await Validate() == SandboxValidationResult.Rejected, "Case-variant validation amount was accepted.");
+    handler.Body = ok.Replace("\"amount\":\"12.34\"", "\"AMOUNT\":\"999.00\"");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Case-variant optional amount was ignored.");
+    handler.Body = ok.Replace("\"currency\":\"BDT\"", "\"CURRENCY\":\"USD\"");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Case-variant optional currency was ignored.");
+    handler.Body = ok.Replace("\"risk_level\":\"0\"", "\"risk_level\":\"0\",\"STORE_ID\":\"OTHER-STORE\"");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Case-variant optional store was ignored.");
+    handler.Body = ok.Replace("\"risk_level\":\"0\"", "\"risk_level\":\"0\",\"store_id\":\"synthetic-store\"");
+    Require(await Validate() == SandboxValidationResult.Matches, "Matching optional store was rejected.");
+    handler.Body = ok.Replace("\"risk_level\":\"0\"", "\"risk_level\":\"0\",\"store_id\":\"OTHER-STORE\"");
+    Require(await Validate() == SandboxValidationResult.Rejected, "Mismatched optional store was accepted.");
     handler.Body = "not json";
     Require(await Validate() == SandboxValidationResult.Rejected, "Malformed JSON was accepted.");
     handler.Body = new string('x', 65537);

@@ -11,6 +11,7 @@ public sealed class SandboxOrderValidator : IDisposable
 {
     private const string ValidationEndpoint = "https://sandbox.sslcommerz.com/validator/api/validationserverAPI.php";
     private const int MaxResponseBytes = 65536;
+    private static readonly string[] OptionalComparisonFields = ["currency", "amount", "store_id"];
     private readonly HttpClient client;
 
     // Handler injection is for isolated tests. Application wiring must not accept a handler or endpoint from a request.
@@ -69,7 +70,14 @@ public sealed class SandboxOrderValidator : IDisposable
             // names below remain exact and case-sensitive.
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var property in root.EnumerateObject())
+            {
                 if (!names.Add(property.Name)) return SandboxValidationResult.Rejected;
+                // Optional fields must not silently disappear because their spelling
+                // differs only by case. The provider contract remains unverified.
+                foreach (var optional in OptionalComparisonFields)
+                    if (string.Equals(property.Name, optional, StringComparison.OrdinalIgnoreCase) && property.Name != optional)
+                        return SandboxValidationResult.Rejected;
+            }
             if (!Text(root, "status", out var status) || (status != "VALID" && status != "VALIDATED") ||
                 !Text(root, "tran_id", out var actualTransaction) || actualTransaction != transactionId ||
                 !Text(root, "val_id", out var actualValidation) || actualValidation != validationId ||
