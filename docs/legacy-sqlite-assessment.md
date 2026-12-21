@@ -16,6 +16,20 @@ Only owner-provided table and column names were inspected; row values, counts, S
 | `Mentors`, `MentorBookings`, `MentorMessages`, `MentorRatings` | Current mentors are fictional catalogue entries; tutor profiles, bookings and messages are separate Identity-based entities. | Legacy contact information, messages, ratings, OTP-related fields and rates cannot safely be equated to current users, approved rates, booking states, verification or payments. Do not expose or import personal data or fabricated ratings. |
 | `EmailOtps`, `CvUploads`, `AuditLogs` | Current app uses a different email-token workflow, document metadata and administrative audit records. | Do not replay/import OTPs, reuse arbitrary stored file paths, expose uploaded files, or rewrite past audit events as current audit events. Preservation and any retention/mapping require separate review. |
 
+## Local preflight and restore-copy utility
+
+`tools/legacy_sqlite_preflight.py` is a new Python standard-library-only tool tested in Arena **only with synthetic SQLite files**. It is not connected to the app and has not been run on the owner's backup. It opens a specifically selected backup read-only, checks a limited set of known schema names plus SQLite integrity and declared foreign keys, and optionally makes a new restore file via the SQLite backup API. The optional destination is created exclusively, fails rather than overwrites an existing file, and is left in place if a later step fails. It expects selected legacy table names and refuses to restore an unrecognized database. Output includes only predefined schema indicators and check results, not table rows, values, passwords, OTPs or paths. Checks do read database pages internally and may take time.
+
+Only run it after the owner separately approves a protected local restore destination. Stop writers first, use the **backup copy**, never the original database, and keep both input and restored copy private. On Windows it rejects resolved paths outside E:. Use an owner-controlled directory without untrusted concurrent writers; exclusive creation does not protect against hostile filesystem changes after file creation. Opening a WAL-mode source read-only can still use or create SQLite coordination sidecars. Do not delete sidecars. Set Windows temp/cache locations to E: where possible, but neither this tool nor the application can guarantee that Windows will never use C:. A successful integrity or foreign-key check does not prove the restored rows match the source, that all intended foreign keys were declared, that the data is safe, or that the current app can use it. It does not perform a migration, evaluate user consent, authenticate accounts, or contact any provider.
+
+From the current project checkout, after setting variables to an authorized backup and a **new** restore path in a protected E: location, the optional command is:
+
+```powershell
+py -3 .\tools\legacy_sqlite_preflight.py --backup $BackupPath --restore-new $RestorePath
+```
+
+Do not use an existing path for `$RestorePath`; no automatic deletion or cleanup is performed. No database or credential should be sent to chat, committed, or uploaded. Do not run this command on the owner's files without the specified scope and approval.
+
 ## Safe next stages (not yet performed)
 
 1. Confirm the backup's provenance and file size on the owner's device, then verify a **new, separately located restore copy** and its integrity and foreign keys while keeping the original and backup unchanged. Handle SQLite WAL/SHM safely; no manual deletion of sidecars. The prior online backup's `integrity_check` alone is not a tested restore.

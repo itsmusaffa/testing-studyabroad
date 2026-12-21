@@ -55,6 +55,8 @@ dotnet run --project .\StudyAbroadSystem.Tests\StudyAbroadSystem.Tests.csproj
 
 The harness needs a compatible SDK and package restore; it has not been run in the authoring environment. The owner reported 85/85 on Windows at `277e0d7` (SDK 11.0.101, `net8.0` target). An optional, separate Node.js check for the theme logic can be run with `node .\StudyAbroadSystem.Tests\theme.test.js`; it does not test browser rendering or accessibility. It is not evidence that the application compiles or that any security control works end to end.
 
+The optional legacy-backup preflight uses Python's standard library and is described in the [legacy SQLite assessment](docs/legacy-sqlite-assessment.md). Its synthetic-only checks can be run separately with `python StudyAbroadSystem.Tests/legacy_sqlite_preflight_test.py`. It is not a migration or a substitute for a verified backup and restore, and must not be run on owner data without the documented scope and approval.
+
 
 ## Non-production roles and sessions
 
