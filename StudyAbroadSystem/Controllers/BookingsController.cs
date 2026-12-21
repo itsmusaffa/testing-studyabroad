@@ -42,7 +42,11 @@ public class BookingsController(ApplicationDbContext db) : Controller
             FROM [TutorProfiles] AS t INNER JOIN [AspNetUsers] AS u ON u.[Id] = t.[UserId]
             WHERE t.[UserId] = {input.TutorUserId} AND t.[IsDiscoverable] = 1 AND u.[EmailConfirmed] = 1
             AND EXISTS (SELECT 1 FROM [AspNetUserRoles] AS ur INNER JOIN [AspNetRoles] AS r ON r.[Id] = ur.[RoleId]
-                        WHERE ur.[UserId] = t.[UserId] AND r.[Name] = {AppRoles.Tutor})");
+                        WHERE ur.[UserId] = t.[UserId] AND r.[Name] = {AppRoles.Tutor})
+            AND EXISTS (SELECT 1 FROM [AspNetUsers] AS student
+                        INNER JOIN [AspNetUserRoles] AS sur ON sur.[UserId] = student.[Id]
+                        INNER JOIN [AspNetRoles] AS sr ON sr.[Id] = sur.[RoleId]
+                        WHERE student.[Id] = {userId} AND student.[EmailConfirmed] = 1 AND sr.[Name] = {AppRoles.Student})");
         if (inserted != 1) return NotFound();
         db.UserNotifications.Add(new UserNotification { RecipientUserId = input.TutorUserId, Target = NotificationTarget.TutorBookings, Message = "A student requested a session." });
         await db.SaveChangesAsync(); await transaction.CommitAsync();

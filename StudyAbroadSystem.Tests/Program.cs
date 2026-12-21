@@ -996,12 +996,21 @@ static async Task BookingRequiresEligibleTutor()
     await using (connection) await using (db)
     {
         (await db.Users.SingleAsync(x => x.Id == "student-b")).EmailConfirmed = true;
+        (await db.Users.SingleAsync(x => x.Id == "student-a")).EmailConfirmed = true;
+        db.Roles.Add(new IdentityRole { Id = "booking-student-role", Name = AppRoles.Student, NormalizedName = "STUDENT" });
+        db.UserRoles.Add(new IdentityUserRole<string> { UserId = "student-a", RoleId = "booking-student-role" });
         db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor", IsDiscoverable = true });
         await db.SaveChangesAsync();
         var input = new BookingInput { TutorUserId = "student-b", StartUtc = DateTime.UtcNow.AddDays(2).ToString("yyyy-MM-dd'T'HH:mm", System.Globalization.CultureInfo.InvariantCulture), DurationMinutes = 60 };
         Require(await Bookings(db, "student-a", AppRoles.Student).RequestSession(input) is NotFoundResult, "Tutor without current role accepted a booking.");
         db.Roles.Add(new IdentityRole { Id = "booking-tutor-role", Name = AppRoles.Tutor, NormalizedName = "TUTOR" });
         db.UserRoles.Add(new IdentityUserRole<string> { UserId = "student-b", RoleId = "booking-tutor-role" }); await db.SaveChangesAsync();
+        await db.Users.Where(x => x.Id == "student-a").ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailConfirmed, false));
+        Require(await Bookings(db, "student-a", AppRoles.Student).RequestSession(input) is NotFoundResult, "Unconfirmed student created a request.");
+        await db.Users.Where(x => x.Id == "student-a").ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailConfirmed, true));
+        await db.UserRoles.Where(x => x.UserId == "student-a" && x.RoleId == "booking-student-role").ExecuteDeleteAsync();
+        Require(await Bookings(db, "student-a", AppRoles.Student).RequestSession(input) is NotFoundResult, "Student without current role created a request.");
+        await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO [AspNetUserRoles] ([UserId], [RoleId]) VALUES ({"student-a"}, {"booking-student-role"})");
         Require(await Bookings(db, "student-a", AppRoles.Student).RequestSession(input) is RedirectToActionResult, "Eligible tutor could not receive a request.");
         await db.UserRoles.Where(x => x.UserId == "student-b" && x.RoleId == "booking-tutor-role").ExecuteDeleteAsync();
         Require(await Bookings(db, "student-a", AppRoles.Student).RequestSession(input) is NotFoundResult, "Removed tutor role accepted another booking.");
