@@ -33,10 +33,12 @@ class LegacyPreflightTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def run_tool(self, backup=None, restore=None):
+    def run_tool(self, backup=None, restore=None, references=False):
         args = [sys.executable, str(TOOL), "--backup", str(backup or self.backup)]
         if restore is not None:
             args += ["--restore-new", str(restore)]
+        if references:
+            args += ["--legacy-reference-summary"]
         return subprocess.run(args, text=True, capture_output=True, timeout=20)
 
     def test_metadata_only_read_and_original_unchanged(self):
@@ -47,11 +49,51 @@ class LegacyPreflightTests(unittest.TestCase):
         self.assertNotIn(str(self.root), result.stdout + result.stderr)
         report = json.loads(result.stdout)
         self.assertEqual(report["status"], "inspected_not_migrated")
+        self.assertNotIn("legacy_reference_anomaly_counts", report["backup"])
         self.assertTrue(report["backup"]["integrity_ok"])
         self.assertFalse(report["backup"]["foreign_key_violations_found"])
         self.assertEqual(len(report["backup"]["legacy_marker_tables_present"]), 5)
         self.assertIn("ProfileKey", report["backup"]["selected_current_indicators_missing"]["StudentProfiles"])
         self.assertEqual(self.backup.read_bytes(), before)
+
+    def test_optional_reference_summary_counts_only_with_missing_columns_as_null(self):
+        result = self.run_tool(references=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(SECRET, result.stdout + result.stderr)
+        counts = json.loads(result.stdout)["backup"]["legacy_reference_anomaly_counts"]
+        self.assertEqual(counts["profiles_missing_user"], 0)
+        self.assertIsNone(counts["applications_missing_requirement"])
+        self.assertIsNone(counts["requirements_missing_program"])
+
+    def test_reference_summary_finds_unenforced_synthetic_relationships(self):
+        path = self.root / "undeclared-fks.db"
+        with sqlite3.connect(path) as db:
+            db.executescript("""
+                CREATE TABLE AspNetUsers (Id TEXT PRIMARY KEY);
+                CREATE TABLE StudentProfiles (UserId TEXT);
+                CREATE TABLE Applications (UserId TEXT, RequirementId INTEGER);
+                CREATE TABLE Requirements (Id INTEGER PRIMARY KEY, UniversityId INTEGER, ProgramId INTEGER);
+                CREATE TABLE Shortlists (UserId TEXT, RequirementId INTEGER);
+                CREATE TABLE Universities (Id INTEGER PRIMARY KEY);
+                CREATE TABLE Programs (Id INTEGER PRIMARY KEY);
+                INSERT INTO AspNetUsers VALUES ('fictional-user');
+                INSERT INTO StudentProfiles VALUES ('fictional-user'), ('fictional-user');
+                INSERT INTO Universities VALUES (1);
+                INSERT INTO Programs VALUES (1);
+                INSERT INTO Requirements VALUES (1, 1, 1), (2, 999, 999);
+                INSERT INTO Applications VALUES ('fictional-user', 1);
+                INSERT INTO Shortlists VALUES ('fictional-user', 1), ('fictional-user', 1);
+            """)
+            db.execute("INSERT INTO StudentProfiles VALUES (?)", (SECRET,))
+            db.execute("INSERT INTO Applications VALUES (?, 999)", (SECRET,))
+            db.execute("INSERT INTO Shortlists VALUES (?, 999)", (SECRET,))
+        restore = self.root / "reference-restore.db"
+        result = self.run_tool(backup=path, restore=restore, references=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(SECRET, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["backup"], report["restore"])
+        self.assertTrue(all(value == 1 for value in report["backup"]["legacy_reference_anomaly_counts"].values()))
 
     def test_restore_creates_distinct_copy_without_printing_rows(self):
         before = self.backup.read_bytes()
@@ -107,10 +149,12 @@ class LegacyPreflightTests(unittest.TestCase):
         with sqlite3.connect(self.backup) as db:
             db.execute("INSERT INTO Applications VALUES (1, ?)", (SECRET,))
         restore = self.root / "must-not-be-created.db"
-        result = self.run_tool(restore=restore)
+        result = self.run_tool(restore=restore, references=True)
         self.assertEqual(result.returncode, 2)
         self.assertFalse(restore.exists())
-        self.assertTrue(json.loads(result.stdout)["backup"]["foreign_key_violations_found"])
+        report = json.loads(result.stdout)
+        self.assertTrue(report["backup"]["foreign_key_violations_found"])
+        self.assertNotIn("legacy_reference_anomaly_counts", report["backup"])
         self.assertNotIn(SECRET, result.stdout + result.stderr)
 
     def test_missing_backup_never_created(self):
