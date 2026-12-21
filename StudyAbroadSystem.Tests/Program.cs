@@ -53,6 +53,7 @@ await Run("unwired sandbox callback parser rejects ambiguous identifiers", Sandb
 await Run("sandbox snapshots and inert intents enforce ownership and repeat handling", SandboxPriceSnapshotsAreScoped);
 await Run("sandbox claim review is restricted and paginated", SandboxReviewIsRestricted);
 await Run("sandbox session client rejects unsafe redirects and ambiguous responses", SandboxSessionIsFailClosed);
+await Run("unwired sandbox dispatch claims once and holds unknown outcomes", SandboxDispatchIsClaimedOnce);
 await Run("local FAQ returns no invented answer for unknown search", FaqUnknownReturnsEmpty);
 await Run("booking state changes require the owning tutor", BookingOwnerAndState);
 await Run("booking cancel and completion reject stale snapshots", BookingCancelCompletionSnapshots);
@@ -1095,6 +1096,40 @@ static async Task SandboxSessionIsFailClosed()
     var calls = handler.Calls;
     Require((await client.CreateAsync("synthetic-store", "synthetic-secret", new Uri("http://localhost/"), snapshot, "SYNTHETIC-TXN")).Outcome == SandboxSessionOutcome.RejectedInput && handler.Calls == calls, "Unsafe callback origin was accepted.");
     Require((await client.CreateAsync("synthetic-store", "synthetic-secret", origin, new SandboxPriceSnapshot { AmountPaisa = 999 }, "SYNTHETIC-TXN")).Outcome == SandboxSessionOutcome.RejectedInput && handler.Calls == calls, "Out-of-range amount was sent.");
+}
+static async Task SandboxDispatchIsClaimedOnce()
+{
+    foreach (var timeout in new[] { false, true })
+    {
+        var (connection, db) = await Setup();
+        await using (connection) await using (db)
+        {
+            await EnableBookingActors(db);
+            db.TutorProfiles.Add(new TutorProfile { UserId = "student-b", DisplayName = "Fictional tutor" });
+            var booking = new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", Status = BookingStatus.Accepted, StartUnixSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 7200, DurationMinutes = 30 };
+            var rate = new TutorRateDecision { TutorUserId = "student-b", ActorUserId = "fictional-admin", HourlyRateBdt = 500 };
+            db.BookingRequests.Add(booking); db.TutorRateDecisions.Add(rate); await db.SaveChangesAsync();
+            var key = await SandboxPriceSnapshotService.CaptureAsync(db, "student-a", booking.Id, rate.Id, booking.StartUnixSeconds, 30, 1);
+            Require(key is not null, "Synthetic snapshot was not captured.");
+            var handler = new SyntheticSessionHandler { Body = "{\"status\":\"SUCCESS\",\"sessionkey\":\"SYNTHETICSESSION\",\"GatewayPageURL\":\"https://sandbox.sslcommerz.com/EasyCheckOut/synthetic\"}", ThrowTimeout = timeout };
+            using var client = new SandboxSessionClient(handler);
+            var origin = new Uri("https://fictional.example.invalid/");
+            async Task<SandboxDispatchResult> Send(string owner, string? store = "synthetic-store") =>
+                await SandboxSessionDispatchService.DispatchAsync(db, client, owner, key, store, "synthetic-secret", origin);
+            Require((await Send("student-a", null)).Outcome == SandboxDispatchOutcome.RejectedBeforeClaim && !await db.SandboxPaymentIntents.AnyAsync(), "Invalid configuration created an intent.");
+            Require((await Send("student-b")).Outcome == SandboxDispatchOutcome.RejectedBeforeClaim && handler.Calls == 0, "Different owner dispatched.");
+            await db.Users.Where(x => x.Id == "student-a").ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailConfirmed, false));
+            Require((await Send("student-a")).Outcome == SandboxDispatchOutcome.RejectedBeforeClaim && handler.Calls == 0, "Unconfirmed student dispatched.");
+            await db.Users.Where(x => x.Id == "student-a").ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailConfirmed, true));
+            var first = await Send("student-a");
+            Require(first.Outcome == (timeout ? SandboxDispatchOutcome.Unknown : SandboxDispatchOutcome.ReadyForSandboxRedirect), "Synthetic dispatch outcome was incorrect.");
+            Require(handler.Calls == 1 && (await db.SandboxPaymentIntents.AsNoTracking().SingleAsync()).DispatchClaimedAtUtc.HasValue, "Provider was not called exactly once after a claim.");
+            Require(!first.ToString().Contains("synthetic", StringComparison.OrdinalIgnoreCase), "Dispatch result string exposed a URL.");
+            if (!timeout) Require(handler.Amount == "250.00" && handler.Currency == "BDT" && first.GatewayUrl?.Host == "sandbox.sslcommerz.com", "Server snapshot or sandbox URL was incorrect.");
+            Require((await Send("student-a")).Outcome == SandboxDispatchOutcome.Unknown && handler.Calls == 1, "Dispatch or timeout was automatically retried.");
+            Require(!await db.SandboxValidationEvidence.AnyAsync(), "Dispatch fabricated validation evidence.");
+        }
+    }
 }
 static Task FaqUnknownReturnsEmpty()
 {
@@ -2484,9 +2519,11 @@ sealed class SyntheticSessionHandler : HttpMessageHandler
     public string? Currency { get; private set; }
     public string? Callback { get; private set; }
     public int Calls { get; private set; }
+    public bool ThrowTimeout { get; set; }
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Calls++; Host = request.RequestUri?.Host; Path = request.RequestUri?.AbsolutePath; Method = request.Method.Method;
+        if (ThrowTimeout) throw new OperationCanceledException("synthetic timeout");
         var encoded = await request.Content!.ReadAsStringAsync(cancellationToken);
         var fields = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery("?" + encoded);
         Amount = fields["total_amount"].ToString(); Currency = fields["currency"].ToString(); Callback = fields["ipn_url"].ToString();

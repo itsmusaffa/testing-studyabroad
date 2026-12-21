@@ -36,13 +36,13 @@ public sealed class SandboxSessionClient : IDisposable
     public async Task<SandboxSessionResult> CreateAsync(string? storeId, string? storePassword, Uri? callbackOrigin,
         SandboxPriceSnapshot? snapshot, string? transactionId, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(storeId) || storeId.Length > 30 || string.IsNullOrWhiteSpace(storePassword) || storePassword.Length > 30 ||
-            !SafeId(transactionId, 30) || snapshot is null || snapshot.AmountPaisa is < 1000 or > 50_000_000 || !SafeOrigin(callbackOrigin))
+        if (!HasValidConfiguration(storeId, storePassword, callbackOrigin) ||
+            !SafeId(transactionId, 30) || snapshot is null || snapshot.AmountPaisa is < 1000 or > 50_000_000)
             return new(SandboxSessionOutcome.RejectedInput);
         var baseUri = callbackOrigin!;
         var values = new Dictionary<string, string>
         {
-            ["store_id"] = storeId, ["store_passwd"] = storePassword,
+            ["store_id"] = storeId!, ["store_passwd"] = storePassword!,
             ["total_amount"] = (snapshot.AmountPaisa / 100m).ToString("F2", CultureInfo.InvariantCulture),
             ["currency"] = "BDT", ["tran_id"] = transactionId!,
             ["success_url"] = new Uri(baseUri, "/SandboxPayments/Success").AbsoluteUri,
@@ -104,6 +104,12 @@ public sealed class SandboxSessionClient : IDisposable
         }
         catch (JsonException) { return new(SandboxSessionOutcome.Unknown); }
     }
+
+    // Configuration checks do not prove that credentials, callback reachability,
+    // provider contract or logging/diagnostics are safe.
+    public static bool HasValidConfiguration(string? storeId, string? storePassword, Uri? callbackOrigin) =>
+        !string.IsNullOrWhiteSpace(storeId) && storeId.Length <= 30 &&
+        !string.IsNullOrWhiteSpace(storePassword) && storePassword.Length <= 30 && SafeOrigin(callbackOrigin);
 
     // Conservative provisional path constraint: actual provider URLs and any
     // subsequent redirects require independent verification before integration.
