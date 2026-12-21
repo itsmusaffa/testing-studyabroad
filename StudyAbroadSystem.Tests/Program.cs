@@ -1002,15 +1002,17 @@ static async Task SandboxReviewIsRestricted()
         var rate = new TutorRateDecision { TutorUserId = "student-b", ActorUserId = "fictional-admin", HourlyRateBdt = 500 };
         db.TutorRateDecisions.Add(rate);
         var intents = new List<SandboxPaymentIntent>();
-        for (var i = 0; i < 102; i++)
+        for (var i = 0; i < 103; i++)
         {
             var booking = new BookingRequest { StudentUserId = "student-a", TutorUserId = "student-b", StartUnixSeconds = 2000000000, DurationMinutes = 30, Status = BookingStatus.Accepted };
             var snapshot = new SandboxPriceSnapshot { Booking = booking, BookingVersion = 1, SnapshotKey = Guid.NewGuid().ToString("N"), StudentUserId = "student-a", RateDecision = rate, StartUnixSeconds = booking.StartUnixSeconds, DurationMinutes = 30, HourlyRateBdt = 500, AmountPaisa = 25000 };
-            intents.Add(new SandboxPaymentIntent { Booking = booking, Snapshot = snapshot, TransactionId = $"SYNTHETIC-{i}", DispatchClaimedAtUtc = i == 101 ? null : DateTimeOffset.UtcNow });
+            intents.Add(new SandboxPaymentIntent { Booking = booking, Snapshot = snapshot, TransactionId = $"SYNTHETIC-{i}", DispatchClaimedAtUtc = i >= 101 ? null : DateTimeOffset.UtcNow });
         }
         db.SandboxPaymentIntents.AddRange(intents);
         await db.SaveChangesAsync();
-        db.SandboxValidationEvidence.Add(new SandboxValidationEvidence { SandboxPaymentIntentId = intents[0].Id, ValidationId = "SYNTHETIC-VAL" });
+        db.SandboxValidationEvidence.AddRange(
+            new SandboxValidationEvidence { SandboxPaymentIntentId = intents[0].Id, ValidationId = "SYNTHETIC-VAL" },
+            new SandboxValidationEvidence { SandboxPaymentIntentId = intents[101].Id, ValidationId = "SYNTHETIC-UNCLAIMED" });
         await db.SaveChangesAsync();
         static SandboxReviewController AsUser(ApplicationDbContext database, string id, string role)
         {
@@ -1023,9 +1025,13 @@ static async Task SandboxReviewIsRestricted()
         await db.Users.Where(x => x.Id == "fictional-admin").ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailConfirmed, true));
         Require(await admin.Index(0) is BadRequestResult, "Invalid review cursor was accepted.");
         var first = (await admin.Index() as ViewResult)?.Model as SandboxReviewPage;
-        Require(first is not null && first.Rows.Count == 100 && first.NextBeforeId.HasValue && first.Rows.All(x => x.ClaimedAtUtc.HasValue) && first.Rows.All(x => x.IntentId != intents[101].Id), "First claimed-intent page was incomplete or included an unclaimed intent.");
+        Require(first is not null && first.Rows.Count == 100 && first.NextBeforeId.HasValue, "First review page was incomplete.");
         var older = (await admin.Index(first!.NextBeforeId) as ViewResult)?.Model as SandboxReviewPage;
-        Require(older is not null && older.Rows.Count == 1 && older.Rows[0].IntentId == intents[0].Id && older.Rows[0].EvidenceRecorded && older.NextBeforeId is null, "Older claim or review-only evidence was missing.");
+        Require(older is not null && older.Rows.Count == 2 && older.NextBeforeId is null, "Older review page was incomplete.");
+        var all = first.Rows.Concat(older!.Rows).ToList();
+        Require(all.Select(x => x.IntentId).Distinct().Count() == 102 && all.All(x => x.IntentId != intents[102].Id), "Review pages duplicated or included an unclaimed intent without evidence.");
+        Require(all.Any(x => x.IntentId == intents[0].Id && x.ClaimedAtUtc.HasValue && x.EvidenceRecorded), "Claimed review evidence was missing.");
+        Require(all.Any(x => x.IntentId == intents[101].Id && !x.ClaimedAtUtc.HasValue && x.EvidenceRecorded), "Evidence with no dispatch claim was hidden.");
         await db.UserRoles.Where(x => x.UserId == "fictional-admin" && x.RoleId == "sandbox-admin").ExecuteDeleteAsync();
         Require(await admin.Index() is ForbidResult, "Removed Admin role accessed sandbox review.");
         Require(typeof(SandboxReviewController).GetCustomAttributes(typeof(AuthorizeAttribute), true).OfType<AuthorizeAttribute>().Any(a => a.Roles == AppRoles.Admin), "Sandbox review has no Admin requirement.");

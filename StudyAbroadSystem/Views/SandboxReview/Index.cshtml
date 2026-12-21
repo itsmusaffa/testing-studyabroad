@@ -1,20 +1,21 @@
 @model SandboxReviewPage
-@{ ViewData["Title"] = "Sandbox claims for review"; }
-<section class="page-heading"><div class="shell"><div class="eyebrow"><span></span> ADMINISTRATION · SANDBOX ONLY</div><h1>Claims for <em>review.</em></h1><p>A claim is an unknown dispatch attempt, not proof of a provider session, payment or entitlement. Evidence is only a recorded validation result for further review. No retry, refund, settlement or mark-as-paid action is available.</p></div></section>
+@{ ViewData["Title"] = "Sandbox attempts for review"; }
+<section class="page-heading"><div class="shell"><div class="eyebrow"><span></span> ADMINISTRATION · SANDBOX ONLY</div><h1>Attempts for <em>review.</em></h1><p>A claim is an unknown dispatch attempt, not proof of a provider session, payment or entitlement. Evidence is only a recorded validation result for further review. No retry, refund, settlement or mark-as-paid action is available.</p></div></section>
 <section class="shell section">
 <p><a asp-controller="Admin" asp-action="Index">← Account administration</a></p>
 <p>Fictional test data only. Transaction identifiers are sensitive; do not share them. Values reflect a point-in-time read and may change.</p>
-@if (Model.Rows.Count == 0) { <p class="empty">No claimed sandbox intents on this page.</p> }
+@if (Model.Rows.Count == 0) { <p class="empty">No sandbox intents requiring review on this page.</p> }
 @foreach (var row in Model.Rows) {
     <article class="detail-row"><div>
         <h2>Sandbox intent #@row.IntentId</h2>
         <p>Booking #@row.BookingId · Current booking status: @row.BookingStatus</p>
         <p>Transaction ID: <code>@row.TransactionId</code></p>
         <p>Snapshot amount: BDT @((row.AmountPaisa / 100m).ToString("F2", System.Globalization.CultureInfo.InvariantCulture))</p>
-        <p>Claimed UTC: @(row.ClaimedAtUtc?.ToUniversalTime().ToString("u") ?? "unknown")</p>
+        @if (row.ClaimedAtUtc.HasValue) { <p>Claimed UTC: @(row.ClaimedAtUtc.Value.ToUniversalTime().ToString("u"))</p> }
+        else { <p role="status">No dispatch claim recorded. Evidence exists: investigate this inconsistency; do not assume success.</p> }
         <p>@(row.EvidenceRecorded ? "Validation evidence recorded for review; not proof of payment." : "No validation evidence recorded; provider outcome remains unknown.")</p>
     </div></article>
 }
 @if (Model.NextBeforeId.HasValue) { <p><a asp-action="Index" asp-route-beforeId="@Model.NextBeforeId">Older claims →</a></p> }
-<p class="muted">Up to 100 claims per page. Unclaimed intents are not listed; this is not a complete payment ledger.</p>
+<p class="muted">Up to 100 intents per page. Only claimed intents or intents with recorded validation evidence are shown; this is not a complete payment ledger.</p>
 </section>

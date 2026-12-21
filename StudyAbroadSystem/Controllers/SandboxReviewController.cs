@@ -25,7 +25,10 @@ public class SandboxReviewController(ApplicationDbContext db) : Controller
         var eligible = db.Users.AsNoTracking().Where(u => u.Id == actor && u.EmailConfirmed &&
             db.UserRoles.Any(ur => ur.UserId == u.Id && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Admin)));
         if (!await eligible.AnyAsync()) return Forbid();
-        var query = db.SandboxPaymentIntents.AsNoTracking().Where(i => i.DispatchClaimedAtUtc != null && eligible.Any());
+        // An evidence record without a claim is an inconsistency to investigate,
+        // not something to suppress or treat as a confirmed payment.
+        var query = db.SandboxPaymentIntents.AsNoTracking().Where(i => eligible.Any() &&
+            (i.DispatchClaimedAtUtc != null || db.SandboxValidationEvidence.Any(e => e.SandboxPaymentIntentId == i.Id)));
         if (beforeId.HasValue) query = query.Where(i => i.Id < beforeId.Value);
         var rows = await query.OrderByDescending(i => i.Id).Take(101).Select(i => new SandboxReviewRow
         {
