@@ -872,6 +872,15 @@ static async Task SandboxPriceSnapshotsAreScoped()
         var handler = new SyntheticValidationHandler { Body = Payload("FICTIONAL-VAL", amount: "251.00") };
         using var validator = new SandboxOrderValidator(handler);
         async Task<SandboxEvidenceResult> Record(string val) => await SandboxEvidenceRecorder.RecordAsync(db, validator, "synthetic-store", "synthetic-secret", firstIntent!.TransactionId, val);
+        static FormCollection Callback(params (string Key, Microsoft.Extensions.Primitives.StringValues Value)[] entries) =>
+            new(entries.ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal));
+        async Task<SandboxEvidenceResult> Process(IFormCollection? form) =>
+            await SandboxCallbackProcessor.ProcessAsync(db, validator, form, "synthetic-store", "synthetic-secret");
+        Require(await Process(null) == SandboxEvidenceResult.Rejected && handler.Calls == 0, "Missing callback caused validation.");
+        Require(await Process(Callback(("tran_id", new Microsoft.Extensions.Primitives.StringValues(new[] { "FIRST", "SECOND" })), ("val_id", "FICTIONAL-VAL"))) == SandboxEvidenceResult.Rejected && handler.Calls == 0, "Repeated callback identifier caused validation.");
+        Require(await Process(Callback(("tran_id", "UNKNOWN-TXN"), ("val_id", "FICTIONAL-VAL"))) == SandboxEvidenceResult.Rejected && handler.Calls == 0, "Unknown transaction caused validation.");
+        var spoofed = Callback(("tran_id", firstIntent!.TransactionId), ("val_id", "FICTIONAL-VAL"), ("status", "VALID"), ("amount", "250.00"));
+        Require(await Process(spoofed) == SandboxEvidenceResult.Rejected && !await db.SandboxValidationEvidence.AnyAsync(), "Callback fields overrode mismatched provider amount.");
         Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.Rejected && !await db.SandboxValidationEvidence.AnyAsync(), "Incorrect amount created evidence.");
         handler.Body = Payload("FICTIONAL-VAL", risk: "1");
         Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.NeedsReview && !await db.SandboxValidationEvidence.AnyAsync(), "Risky response created evidence.");
@@ -887,6 +896,8 @@ static async Task SandboxPriceSnapshotsAreScoped()
         Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.RecordedForReview, "Matching synthetic evidence was not recorded for review.");
         handler.Body = Payload("FICTIONAL-VAL", status: "VALIDATED");
         Require(await Record("FICTIONAL-VAL") == SandboxEvidenceResult.Duplicate, "Duplicate evidence was not idempotent.");
+        var conflictingCallbackFields = Callback(("tran_id", firstIntent!.TransactionId), ("val_id", "FICTIONAL-VAL"), ("status", "FAILED"), ("amount", "0.01"));
+        Require(await Process(conflictingCallbackFields) == SandboxEvidenceResult.Duplicate && await db.SandboxValidationEvidence.CountAsync() == 1, "Callback fields changed provider-validated evidence.");
         handler.Body = Payload("OTHER-VAL");
         Require(await Record("OTHER-VAL") == SandboxEvidenceResult.Conflict && await db.SandboxValidationEvidence.CountAsync() == 1, "Conflicting validation created evidence.");
         // Simulate a reschedule that returns to the same visible time and duration.
