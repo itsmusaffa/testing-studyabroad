@@ -50,6 +50,10 @@ public class SandboxReviewController(ApplicationDbContext db) : Controller
             RateDecisionChanged = i.Snapshot.RateDecision.TutorUserId != i.Booking.TutorUserId ||
                 i.Snapshot.RateDecision.HourlyRateBdt != i.Snapshot.HourlyRateBdt ||
                 db.TutorRateDecisions.Any(r => r.TutorUserId == i.Booking.TutorUserId && r.Id > i.Snapshot.TutorRateDecisionId),
+            StudentCurrentlyIneligible = !db.Users.Any(u => u.Id == i.Booking.StudentUserId && u.EmailConfirmed &&
+                db.UserRoles.Any(ur => ur.UserId == u.Id && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Student))),
+            TutorCurrentlyIneligible = !db.Users.Any(u => u.Id == i.Booking.TutorUserId && u.EmailConfirmed &&
+                db.UserRoles.Any(ur => ur.UserId == u.Id && db.Roles.Any(r => r.Id == ur.RoleId && r.Name == AppRoles.Tutor))),
             BookingStartPassed = i.Booking.StartUnixSeconds <= nowSeconds,
             ClaimedAtUtc = i.DispatchClaimedAtUtc,
             EvidenceRecorded = db.SandboxValidationEvidence.Any(e => e.SandboxPaymentIntentId == i.Id)

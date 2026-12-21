@@ -1011,6 +1011,7 @@ static async Task SandboxReviewIsRestricted()
     var (connection, db) = await Setup();
     await using (connection) await using (db)
     {
+        await EnableBookingActors(db);
         db.Users.Add(new ApplicationUser { Id = "fictional-admin", UserName = "admin@example.invalid", EmailConfirmed = false });
         db.Roles.Add(new IdentityRole { Id = "sandbox-admin", Name = AppRoles.Admin, NormalizedName = "ADMIN" });
         db.UserRoles.Add(new IdentityUserRole<string> { UserId = "fictional-admin", RoleId = "sandbox-admin" });
@@ -1056,6 +1057,17 @@ static async Task SandboxReviewIsRestricted()
         Require(all.Any(x => x.IntentId == intents[3].Id && !x.SnapshotDoesNotMatchBooking && !x.BookingStartPassed), "Matching future booking was incorrectly flagged.");
         Require(all.Any(x => x.IntentId == intents[101].Id && !x.ClaimedAtUtc.HasValue && x.EvidenceRecorded), "Evidence with no dispatch claim was hidden.");
         Require(all.All(x => !x.RateDecisionChanged), "Current synthetic rate decision was incorrectly flagged.");
+        Require(all.All(x => !x.StudentCurrentlyIneligible && !x.TutorCurrentlyIneligible), "Confirmed synthetic actors were incorrectly flagged.");
+        await db.UserRoles.Where(x => x.UserId == "student-a" && x.RoleId == "booking-student").ExecuteDeleteAsync();
+        await db.Users.Where(x => x.Id == "student-b").ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailConfirmed, false));
+        var ineligible = (await admin.Index() as ViewResult)?.Model as SandboxReviewPage;
+        Require(ineligible is not null && ineligible.Rows.All(x => x.StudentCurrentlyIneligible && x.TutorCurrentlyIneligible), "Removed student role or unconfirmed tutor was not flagged.");
+        await db.Database.ExecuteSqlRawAsync("INSERT INTO AspNetUserRoles (UserId, RoleId) VALUES ('student-a', 'booking-student')");
+        await db.UserRoles.Where(x => x.UserId == "student-b" && x.RoleId == "booking-tutor").ExecuteDeleteAsync();
+        await db.Users.Where(x => x.Id == "student-a").ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailConfirmed, false));
+        await db.Users.Where(x => x.Id == "student-b").ExecuteUpdateAsync(s => s.SetProperty(x => x.EmailConfirmed, true));
+        var otherIneligible = (await admin.Index() as ViewResult)?.Model as SandboxReviewPage;
+        Require(otherIneligible is not null && otherIneligible.Rows.All(x => x.StudentCurrentlyIneligible && x.TutorCurrentlyIneligible), "Unconfirmed student or removed tutor role was not flagged.");
         await db.TutorRateDecisions.Where(x => x.Id == rate.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.HourlyRateBdt, 501));
         var changedRate = (await admin.Index() as ViewResult)?.Model as SandboxReviewPage;
         Require(changedRate is not null && changedRate.Rows.All(x => x.RateDecisionChanged), "Changed captured rate was not flagged.");
