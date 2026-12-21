@@ -829,6 +829,21 @@ static async Task SandboxPriceSnapshotsAreScoped()
             Require(rejectedTransaction, "Dispatch claim accepted caller transaction.");
             await tx.RollbackAsync();
         }
+        using (var ambient = new System.Transactions.TransactionScope(System.Transactions.TransactionScopeAsyncFlowOption.Enabled))
+        {
+            var rejectedAmbient = false;
+            try { await SandboxDispatchClaimService.TryClaimAsync(db, "student-a", firstIntent.Id); }
+            catch (InvalidOperationException) { rejectedAmbient = true; }
+            Require(rejectedAmbient, "Dispatch claim accepted an ambient transaction.");
+        }
+        // Simulate a transaction started directly on the SQLite connection, outside EF tracking.
+        await db.Database.ExecuteSqlRawAsync("BEGIN IMMEDIATE");
+        var rejectedRaw = false;
+        try { await SandboxDispatchClaimService.TryClaimAsync(db, "student-a", firstIntent.Id); }
+        catch (SqliteException) { rejectedRaw = true; }
+        catch (InvalidOperationException) { rejectedRaw = true; }
+        finally { await db.Database.ExecuteSqlRawAsync("ROLLBACK"); }
+        Require(rejectedRaw && !(await db.SandboxPaymentIntents.AsNoTracking().SingleAsync()).DispatchClaimedAtUtc.HasValue, "Dispatch claim accepted an untracked SQLite transaction.");
         Require(await SandboxDispatchClaimService.TryClaimAsync(db, "student-a", firstIntent.Id), "Current intent was not claimed.");
         Require(!await SandboxDispatchClaimService.TryClaimAsync(db, "student-a", firstIntent.Id), "Dispatch claim was repeated.");
         Require((await db.SandboxPaymentIntents.AsNoTracking().SingleAsync()).DispatchClaimedAtUtc.HasValue, "Claim was not persisted.");

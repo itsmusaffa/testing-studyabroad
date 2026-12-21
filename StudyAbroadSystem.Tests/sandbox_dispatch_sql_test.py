@@ -70,6 +70,23 @@ with sqlite3.connect(':memory:') as db:
             with sqlite3.connect(path) as setup:
                 assert setup.execute('PRAGMA journal_mode=' + mode).fetchone()[0].upper() == mode
                 setup.execute('UPDATE BookingRequests SET Status=2')
+            # An uncommitted update is not the same as a persisted claim.
+            with sqlite3.connect(path) as setup:
+                setup.execute('UPDATE SandboxPaymentIntents SET DispatchClaimedAtUtc=NULL')
+            with sqlite3.connect(path) as pending:
+                pending.execute('BEGIN IMMEDIATE')
+                assert pending.execute(sql, args).rowcount == 1
+                try:
+                    pending.execute('BEGIN IMMEDIATE')
+                except sqlite3.OperationalError:
+                    pass
+                else:
+                    raise AssertionError('SQLite unexpectedly allowed a nested BEGIN')
+                with sqlite3.connect(path) as other:
+                    assert other.execute('SELECT DispatchClaimedAtUtc FROM SandboxPaymentIntents').fetchone()[0] is None
+                pending.rollback()
+            with sqlite3.connect(path) as check:
+                assert check.execute('SELECT DispatchClaimedAtUtc FROM SandboxPaymentIntents').fetchone()[0] is None
             for _ in range(5):
                 with sqlite3.connect(path) as setup:
                     # Reset only the disposable synthetic fixture, not application state.

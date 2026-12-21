@@ -10,17 +10,19 @@ public static class SandboxDispatchClaimService
 {
     // Future callers must authenticate the Student, pass their server-side user ID,
     // and use a separately reviewed and persisted reconciliation workflow.
-    // A true result only means the conditional update succeeded. A crash or timeout
-    // after a claim is UNKNOWN, including a crash before any provider request.
+    // A true result means the conditional update committed. A crash, cancellation,
+    // commit error or timeout is UNKNOWN, including before any provider request.
     public static async Task<bool> TryClaimAsync(ApplicationDbContext db, string? ownerId, long intentId,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(ownerId) || ownerId.Length > 450 || intentId < 1) return false;
-        // The claim must not be rolled back after a caller has contacted a provider.
-        // Even without an EF/ambient transaction, dispatch integration and SQLite
-        // durability must be reviewed before relying on this foundation.
+        // Do not participate in caller transactions: a later rollback must not undo
+        // a claim after a caller has begun provider dispatch. Own and commit a SQLite
+        // transaction first, also causing a connection-level BEGIN to fail closed.
+        // This contract and SQLite durability still require runtime verification.
         if (db.Database.CurrentTransaction is not null || System.Transactions.Transaction.Current is not null)
             throw new InvalidOperationException("A sandbox dispatch claim cannot use a caller transaction.");
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var now = DateTimeOffset.UtcNow;
         var nowSeconds = now.ToUnixTimeSeconds();
         var changed = await db.Database.ExecuteSqlInterpolatedAsync($@"UPDATE [SandboxPaymentIntents]
@@ -48,6 +50,10 @@ public static class SandboxDispatchClaimService
                       INNER JOIN [AspNetRoles] AS sr ON sr.[Id] = sur.[RoleId]
                       WHERE student.[Id] = {ownerId} AND student.[EmailConfirmed] = 1 AND sr.[Name] = {AppRoles.Student})
               )", cancellationToken);
-        return changed == 1;
+        if (changed != 1) return false;
+        // A commit failure or cancellation must propagate as unknown, never as a
+        // permission to contact the provider or automatically retry the claim.
+        await transaction.CommitAsync(cancellationToken);
+        return true;
     }
 }
