@@ -98,6 +98,7 @@ await Run("SOP draft pages omit bodies and expose older owner records", SopDraft
 await Run("fictional SOP export and deletion require ownership and current revision", SopExportAndDeletion);
 await Run("practice edit and delete enforce ownership and revisions", PracticeEditAndDelete);
 await Run("admin audit history is paginated and restricted", AdminAuditPagination);
+await Run("admin account directory pages preserve search", AdminAccountPagination);
 await Run("fictional SOP review requires consent and current draft revision", SopReviewConsentAndRevision);
 await Run("SOP review history exposes old revocable requests only to draft owner", SopReviewHistoryPagination);
 await Run("SOP tutor invitation pagination preserves eligibility", SopTutorPagination);
@@ -2337,6 +2338,32 @@ static async Task PracticeEditAndDelete()
         Require(await owner.Delete(attempt.Id, 1, true) is RedirectToActionResult && await db.PracticeAttempts.AsNoTracking().AnyAsync(x => x.Id == attempt.Id), "Stale deletion removed a record after values returned to their original state.");
         Require(await owner.Delete(attempt.Id, 3, true) is RedirectToActionResult && !await db.PracticeAttempts.AsNoTracking().AnyAsync(x => x.Id == attempt.Id), "Confirmed owner deletion failed.");
         Require(Attribute.IsDefined(typeof(PracticeController).GetMethod("Delete")!, typeof(ValidateAntiForgeryTokenAttribute)), "Deletion antiforgery declaration missing.");
+    }
+}
+
+static async Task AdminAccountPagination()
+{
+    var (connection, db) = await Setup();
+    await using (connection) await using (db)
+    {
+        for (var i = 0; i < 105; i++)
+            db.Users.Add(new ApplicationUser { Id = $"fixture-{i:D3}", UserName = $"fixture-{i:D3}@example.invalid", Email = "same-fictional@example.invalid" });
+        db.Users.Add(new ApplicationUser { Id = "fixture-other", UserName = "fixture-other@example.invalid", Email = "other@example.invalid" });
+        await db.SaveChangesAsync();
+        var controller = new AdminController(db, null!, null!);
+        var seen = new List<string>();
+        string? after = null;
+        for (var page = 0; page < 3; page++)
+        {
+            var view = await controller.Index("same-fictional", after) as ViewResult;
+            var accounts = view?.Model as IReadOnlyList<AdminAccountRow>;
+            Require(accounts is not null && accounts.Count == (page == 2 ? 5 : 50), "Account page size or search changed.");
+            seen.AddRange(accounts!.Select(x => x.Id));
+            after = controller.ViewBag.NextAfterId as string;
+            Require((page < 2) == (after is not null), "Account page cursor is incorrect.");
+        }
+        Require(seen.Distinct().Count() == 105 && seen.SequenceEqual(seen.OrderBy(x => x, StringComparer.Ordinal)), "Account pages duplicated, missed or reordered users.");
+        Require(await controller.Index(null, "") is BadRequestResult && await controller.Index(null, new string('x', 451)) is BadRequestResult, "Invalid account cursor was accepted.");
     }
 }
 
