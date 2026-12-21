@@ -59,12 +59,13 @@ class VisualPreviewTests(unittest.TestCase):
                     self.ids.append(values["id"])
                 if tag == "main":
                     self.mains += 1
-        body, _ = self.get("/")
-        inventory = Inventory()
-        inventory.feed(body)
-        self.assertEqual(len(inventory.ids), len(set(inventory.ids)))
-        self.assertEqual(inventory.mains, 1)
-        self.assertIn("main", inventory.ids)
+        for path in ("/", "/Catalog/Index", "/Catalog/Programmes", "/Catalog/Scholarships"):
+            body, _ = self.get(path)
+            inventory = Inventory()
+            inventory.feed(body)
+            self.assertEqual(len(inventory.ids), len(set(inventory.ids)), path)
+            self.assertEqual(inventory.mains, 1, path)
+            self.assertIn("main", inventory.ids, path)
 
     def test_local_theme_and_styles_are_served(self):
         css, _ = self.get("/css/site.css")
@@ -80,10 +81,30 @@ class VisualPreviewTests(unittest.TestCase):
             self.assertEqual(response.headers["Content-Type"], "image/jpeg")
             self.assertEqual(response.read(), b"")
 
+    def test_catalogue_pages_use_real_view_hero_and_labeled_samples(self):
+        cases = {
+            "/Catalog/Index": ("Find a place to", "fictional-discover.jpg", "Sample University One"),
+            "/Catalog/Programmes": ("Explore your", "fictional-planning.jpg", "Sample Business Studies"),
+            "/Catalog/Scholarships": ("Explore", "fictional-community.jpg", "Sample Study Award"),
+        }
+        for path, (heading, image, sample) in cases.items():
+            body, _ = self.get(path)
+            self.assertIn(heading, body)
+            self.assertIn(f'src="/images/{image}"', body)
+            self.assertIn("STATIC DESIGN PREVIEW", body)
+            self.assertIn(sample, body)
+            self.assertIn("FICTIONAL SAMPLE", body)
+            self.assertNotIn("@{", body)
+            self.assertNotIn("@model", body)
+            self.assertNotIn("@foreach", body)
+            self.assertNotIn("asp-append-version=", body)
+
     def test_non_home_links_do_not_pretend_backend_is_running(self):
-        body, _ = self.get("/Catalog/Index")
+        body, _ = self.get("/Account/Login")
         self.assertIn("actual ASP.NET application, accounts, database, email and payment are not running", body)
         self.assertIn('href="/"', body)
+        body, _ = self.get("/Catalog/Details")
+        self.assertIn("actual ASP.NET application, accounts, database, email and payment are not running", body)
         body, _ = self.get("/../../README.md")
         self.assertNotIn("# StudyAbroadSystem", body)
 

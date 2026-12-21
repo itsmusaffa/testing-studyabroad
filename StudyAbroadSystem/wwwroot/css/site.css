@@ -86,3 +86,48 @@ input[type=radio]{display:inline-block;width:auto;min-height:0;padding:0;accent-
 @media(prefers-reduced-motion:no-preference){.path-card:hover .path-photo img{transform:scale(1.045)}}
 @media(max-width:700px){.path-photo{height:190px}}
 @media(max-width:460px){.path-photo{height:160px}}
+
+/* Catalogue discovery redesign: fictional sample cards, local images only. */
+.catalogue-hero{position:relative;overflow:hidden;background:linear-gradient(180deg,#fcfaf6 0%,#f6f2e9 100%);border-bottom:1px solid #e7e1d6}
+.catalogue-hero-grid{display:grid;grid-template-columns:1.05fr .95fr;gap:44px;align-items:center;padding-top:72px;padding-bottom:72px}
+.catalogue-intro h1{font-size:clamp(38px,4.6vw,64px);line-height:1.02;letter-spacing:-.045em;margin:14px 0 18px}
+.catalogue-intro h1 em{font-family:Georgia,'Times New Roman',serif;font-weight:500;letter-spacing:-.03em;color:#a9852c}
+.catalogue-intro p{font-family:Georgia,'Times New Roman',serif;font-size:clamp(17px,1.5vw,20px);line-height:1.65;color:#4c524b;max-width:52ch}
+.catalogue-disclosure{display:inline-flex;align-items:center;gap:8px;margin-top:22px;font-family:'Avenir Next','Helvetica Neue',Arial,sans-serif;font-size:10px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:#8a8578;background:#ffffffa8;border:1px solid #e4ddd0;border-radius:99px;padding:9px 16px}
+.catalogue-disclosure span{color:#a9852c}
+.catalogue-art{position:relative;border-radius:20px;overflow:hidden;box-shadow:0 30px 60px #2e29201c;aspect-ratio:4/3}
+.catalogue-art img{width:100%;height:100%;object-fit:cover;object-position:center}
+.catalogue-art::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,transparent 65%,#2e292055 100%)}
+.catalogue-art span{position:absolute;left:18px;bottom:14px;z-index:1;color:#fff;font-family:'Avenir Next','Helvetica Neue',Arial,sans-serif;font-size:9px;letter-spacing:.18em}
+.catalogue-section{padding-top:56px;padding-bottom:88px}
+.catalogue-search{display:grid;grid-template-columns:1.4fr 1fr auto;gap:16px;align-items:end;padding:22px;border:1px solid #e7e1d6;border-radius:18px;background:#fff;box-shadow:0 12px 30px #2e29200d}
+.catalogue-search-field label{display:block;font-family:'Avenir Next','Helvetica Neue',Arial,sans-serif;font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#6b6b60;margin-bottom:8px}
+.catalogue-search-field input,.catalogue-search-field select{width:100%;height:48px;border:1px solid #ddd6c8;border-radius:12px;background:#fcfaf6;padding:0 14px;font-family:'Avenir Next','Helvetica Neue',Arial,sans-serif;font-size:15px;color:#1b2c24}
+.catalogue-search-field input:focus-visible,.catalogue-search-field select:focus-visible{outline:2px solid #1b2c24;outline-offset:2px}
+.catalogue-search-button{height:48px;white-space:nowrap}
+.catalogue-results-head{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;flex-wrap:wrap;margin:52px 0 26px}
+.catalogue-results-head h2{font-family:Georgia,'Times New Roman',serif;font-size:clamp(30px,3.4vw,46px);line-height:1.06;letter-spacing:-.025em;margin:12px 0 0}
+.catalogue-results-head h2 em{font-style:italic;color:#a9852c}
+.catalogue-result-meta{display:flex;align-items:center;gap:18px;font-family:'Avenir Next','Helvetica Neue',Arial,sans-serif;font-size:13px;color:#6b6b60}
+.catalogue-result-meta a{color:#1b2c24;font-weight:600;text-underline-offset:3px}
+.catalogue-cards{display:grid;grid-template-columns:repeat(4,1fr);gap:18px}
+.catalogue-card{display:flex;flex-direction:column;gap:12px;padding:24px;border:1px solid #e7e1d6;border-radius:18px;background:#fff;box-shadow:0 12px 30px #2e29200a;transition:transform .25s ease,box-shadow .25s ease,border-color .25s ease}
+.catalogue-card:hover{transform:translateY(-4px);box-shadow:0 20px 42px #2e292014;border-color:#d8cfb8}
+.catalogue-card-top{display:flex;align-items:center;justify-content:space-between}
+.catalogue-card-mark{color:#a9852c;font-size:14px}
+.catalogue-badge{font-family:'Avenir Next','Helvetica Neue',Arial,sans-serif;font-size:8px;font-weight:700;letter-spacing:.16em;color:#8a8578;border:1px solid #e4ddd0;border-radius:99px;padding:4px 10px}
+.catalogue-location{margin:0;font-family:'Avenir Next','Helvetica Neue',Arial,sans-serif;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#8a8578}
+.catalogue-location span{color:#c9bd9e;margin:0 6px}
+.catalogue-card h3{margin:0;font-family:Georgia,'Times New Roman',serif;font-size:21px;line-height:1.22;letter-spacing:-.015em;color:#1b2c24}
+.catalogue-card-copy{margin:0;font-family:Georgia,'Times New Roman',serif;font-size:14px;line-height:1.6;color:#666257}
+.catalogue-card a{margin-top:auto;font-family:'Avenir Next','Helvetica Neue',Arial,sans-serif;font-size:13px;font-weight:600;color:#1b2c24;text-decoration:underline;text-decoration-color:#1b2c2426;text-underline-offset:4px}
+.catalogue-card a:hover{text-decoration-color:#1b2c24}
+.catalogue-empty{text-align:center;padding:64px 24px;border:1px dashed #d8cfb8;border-radius:18px;background:#fcfaf6}
+.catalogue-empty span{color:#a9852c;font-size:20px}
+.catalogue-empty h3{font-family:Georgia,'Times New Roman',serif;font-size:26px;margin:12px 0 8px}
+.catalogue-empty p{color:#666257;margin:0 0 18px}
+.catalogue-footnote{margin:44px 0 0;font-family:'Avenir Next','Helvetica Neue',Arial,sans-serif;font-size:12px;line-height:1.7;color:#8a8578;max-width:72ch}
+.catalogue-preview-note{margin:0 0 26px;padding:14px 18px;border:1px solid #e7e1d6;border-radius:12px;background:#fcfaf6;font-family:'Avenir Next','Helvetica Neue',Arial,sans-serif;font-size:12px;letter-spacing:.06em;color:#6b6b60}
+@media(max-width:1080px){.catalogue-cards{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:900px){.catalogue-hero-grid{grid-template-columns:1fr;padding-top:52px;padding-bottom:52px}.catalogue-art{aspect-ratio:16/9}.catalogue-search{grid-template-columns:1fr}.catalogue-cards{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:560px){.catalogue-cards{grid-template-columns:1fr}.catalogue-results-head{margin-top:40px}}
