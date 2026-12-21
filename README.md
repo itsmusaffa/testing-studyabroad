@@ -45,6 +45,10 @@ A small executable test harness is provided. The owner reported a successful Win
 See [PROGRESS.md](PROGRESS.md) for the phase status and limitations, [the sandbox and existing-data safety plan](docs/phase-12-sandbox-and-data-safety.md), and the [legacy SQLite assessment](docs/legacy-sqlite-assessment.md) for outstanding payment, testing and migration decisions.
 
 
+## Visual-only homepage preview
+
+When the .NET SDK is unavailable, `python tools/visual_preview.py` serves a **local visual-only** rendering of the actual homepage view and local CSS/theme script. It does not start ASP.NET or connect accounts, a database, email or payments; non-home links show a preview-only notice. The preview listens on `0.0.0.0:4173` by default for isolated sandbox preview use and has no authentication: do not expose it publicly or use it for real data. In a regular browser on the same machine the local address is `http://localhost:4173`; this address is not suitable for a remote browser or production. Stop it with Ctrl+C. This preview is not an application, browser-accessibility or security test.
+
 ## Local automated checks
 
 A small console test harness is intended to exercise selected controller ownership and planning logic, demo seed data and SQLite constraints using an isolated in-memory SQLite database with synthetic users. It does not exercise the HTTP authentication or antiforgery pipeline, Gmail, payments, accessibility or full user journeys. Run from the repository root:

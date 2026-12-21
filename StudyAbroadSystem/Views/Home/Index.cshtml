@@ -1,5 +1,41 @@
-@{ ViewData["Title"] = "A world of possibilities"; }
-<section class="hero"><div class="shell hero-grid"><div class="hero-copy"><div class="eyebrow"><span></span> YOUR JOURNEY STARTS HERE</div><h1>Go further.<br /><em>Dream bigger.</em></h1><p>Every great journey begins with a little clarity. Explore possibilities for your next chapter, one thoughtful step at a time.</p><div class="actions"><a class="button" asp-controller="Catalog" asp-action="Index">Explore universities <span aria-hidden="true">↗</span></a><a class="text-link" asp-controller="Catalog" asp-action="Mentors">Meet the mentors <span aria-hidden="true">→</span></a></div><div class="hero-note"><span class="stars" aria-hidden="true">✦ ✦ ✦</span><span>Made for curious minds and ambitious futures.</span></div></div><div class="hero-art" aria-hidden="true"><div class="art-grid"></div><div class="orbit orbit-one"></div><div class="orbit orbit-two"></div><div class="art-globe">✳</div><div class="art-card"><span>THE WORLD IS WAITING</span><strong>Where will your<br />story take you?</strong><div class="art-line"></div><small>EXPLORE WITH PURPOSE &nbsp; ↗</small></div><div class="art-label">01 / A WORLD OF POSSIBILITY</div></div></div></section>
-<section class="ticker" aria-label="Our approach"><div class="shell ticker-inner"><span>EXPLORE WITH CONFIDENCE</span><b>✳</b><span>FIND YOUR DIRECTION</span><b>✳</b><span>PLAN YOUR NEXT CHAPTER</span><b>✳</b><span>MAKE IT YOURS</span></div></section>
-<section class="section shell" id="system-map"><div class="section-head"><div><div class="eyebrow"><span></span> A MORE THOUGHTFUL WAY</div><h2>From possibility<br /><em>to a plan.</em></h2></div><p>Start exploring with a simple catalogue designed to help you consider what comes next.</p></div><div class="feature-grid"><article class="feature"><span class="feature-number">01 / EXPLORE</span><div class="feature-icon">⌁</div><h3>Discover universities</h3><p>Browse a sample catalogue by destination and explore fictional programmes.</p><a asp-controller="Catalog" asp-action="Index">Explore the catalogue <span aria-hidden="true">↗</span></a></article><article class="feature"><span class="feature-number">02 / CONNECT</span><div class="feature-icon">✳</div><h3>Meet sample mentors</h3><p>See how mentor profiles could be presented. Booking is not yet available.</p><a asp-controller="Catalog" asp-action="Mentors">View mentors <span aria-hidden="true">↗</span></a></article><article class="feature"><span class="feature-number">03 / BELONG</span><div class="feature-icon">◈</div><h3>Create your account</h3><p>Register with email verification when email delivery is configured.</p><a asp-controller="Account" asp-action="Register">Get started <span aria-hidden="true">↗</span></a></article></div></section>
-<section class="cta"><div class="shell cta-inner"><div><div class="eyebrow light"><span></span> YOUR NEXT CHAPTER AWAITS</div><h2>Big dreams start<br /><em>with a first step.</em></h2><p>Take yours today. Explore the sample catalogue and imagine what’s possible.</p><a class="button" asp-controller="Catalog" asp-action="Index">Start exploring <span aria-hidden="true">↗</span></a></div><div class="cta-symbol" aria-hidden="true">✳</div></div></section>
+@{ ViewData["Title"] = "Find your next chapter"; }
+<section class="hero home-hero" aria-labelledby="home-title">
+    <div class="shell home-hero-grid">
+        <div class="home-copy">
+            <div class="home-kicker"><span class="kicker-dot"></span> A LITTLE CLARITY FOR A BIG JOURNEY</div>
+            <h1 id="home-title">Your next<br /><em>chapter</em> starts<br />right here<span class="title-dot">.</span></h1>
+            <p class="home-intro">A calmer way to explore what’s possible. Find your direction, make a plan, and take the next step with confidence.</p>
+            <div class="home-actions">
+                <a class="button home-primary" asp-controller="Catalog" asp-action="Index">Explore universities <span aria-hidden="true">↗</span></a>
+                <a class="home-secondary" href="#system-map"><span class="secondary-icon" aria-hidden="true">↓</span> See how it works</a>
+            </div>
+            <div class="home-caption"><span class="caption-line"></span><span>FOR THE CURIOUS, THE HOPEFUL, THE NEXT-YOU.</span></div>
+        </div>
+        <div class="journey-art" aria-hidden="true">
+            <div class="art-ambient ambient-one"></div><div class="art-ambient ambient-two"></div>
+            <div class="art-orbit orbit-a"></div><div class="art-orbit orbit-b"></div>
+            <div class="world-sphere"><div class="world-meridian meridian-one"></div><div class="world-meridian meridian-two"></div><div class="world-latitude latitude-one"></div><div class="world-latitude latitude-two"></div><span class="world-star">✳</span></div>
+            <div class="journey-tag"><span class="journey-tag-icon">✳</span><span>YOUR WORLD<br /><strong>IS WIDE OPEN</strong></span></div>
+            <div class="journey-card"><div class="journey-card-top"><span>THE POSSIBILITY PROJECT</span><span>✦</span></div><div class="journey-card-copy">A little more<br /><em>possible.</em></div><div class="journey-card-bottom"><span>YOUR JOURNEY, YOUR PACE</span><span>↗</span></div></div>
+            <div class="art-coordinate">A WORLD OF IDEAS &nbsp; / &nbsp; 01—08</div>
+        </div>
+    </div>
+    <div class="shell home-stats" aria-label="About the sample catalogue">
+        <div><strong>08</strong><span>real countries<br /><small>to explore</small></span></div>
+        <div><strong>24</strong><span>fictional universities<br /><small>in the demo catalogue</small></span></div>
+        <div><strong>01</strong><span>thoughtful journey<br /><small>made yours</small></span></div>
+        <p>REAL COUNTRIES.<br /><b>FICTIONAL SAMPLES.</b></p>
+    </div>
+</section>
+<section class="home-path section" id="system-map" aria-labelledby="path-title">
+    <div class="shell">
+        <div class="home-section-heading"><div><div class="home-kicker"><span class="kicker-dot"></span> THE JOURNEY, SIMPLIFIED</div><h2 id="path-title">Big dreams.<br /><em>Smaller steps.</em></h2></div><p>There’s no one right way to get there. Just a few thoughtful places to begin.</p></div>
+        <div class="home-path-grid">
+            <article class="path-card path-explore"><div class="path-card-top"><span>01 / DISCOVER</span><span aria-hidden="true">↗</span></div><div class="path-illustration path-compass" aria-hidden="true"><span>✳</span></div><h3>Get curious.</h3><p>Explore fictional universities and programmes across eight real countries.</p><a asp-controller="Catalog" asp-action="Index">Explore the catalogue <span aria-hidden="true">↗</span></a></article>
+            <article class="path-card path-plan"><div class="path-card-top"><span>02 / MAKE A PLAN</span><span aria-hidden="true">↗</span></div><div class="path-illustration path-list" aria-hidden="true"><span></span><span></span><span></span><i>✓</i></div><h3>Find your focus.</h3><p>Keep your own shortlist, notes, and next steps together in one place.</p><a asp-controller="Planning" asp-action="Index">Explore planning <span aria-hidden="true">↗</span></a></article>
+            <article class="path-card path-connect"><div class="path-card-top"><span>03 / CONNECT</span><span aria-hidden="true">↗</span></div><div class="path-illustration path-people" aria-hidden="true"><span>✦</span><span>✳</span><span>◒</span></div><h3>Go together.</h3><p>Discover sample mentors and explore the community features.</p><a asp-controller="Catalog" asp-action="Mentors">Meet sample mentors <span aria-hidden="true">↗</span></a></article>
+        </div>
+        <p class="home-data-note">A note about the demo: institutions, programmes, scholarships and mentor entries are fictional. Always verify real-world information independently.</p>
+    </div>
+</section>
+<section class="home-finale" aria-labelledby="finale-title"><div class="shell finale-inner"><div><div class="home-kicker finale-kicker"><span class="kicker-dot"></span> A LITTLE CLOSER, EVERY DAY</div><h2 id="finale-title">There’s a whole world<br /><em>waiting for you.</em></h2><p>Start with a little curiosity. We’ll help you keep the next steps in sight.</p><a class="button finale-button" asp-controller="Catalog" asp-action="Index">Start exploring <span aria-hidden="true">↗</span></a></div><div class="finale-art" aria-hidden="true"><div></div><span>✳</span><small>YOUR NEXT<br />CHAPTER AWAITS</small></div></div></section>
