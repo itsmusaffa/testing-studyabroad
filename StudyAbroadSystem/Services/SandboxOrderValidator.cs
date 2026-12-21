@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Net;
 using System.Text.Json;
 
@@ -82,12 +81,12 @@ public sealed class SandboxOrderValidator : IDisposable
                 !Text(root, "tran_id", out var actualTransaction) || actualTransaction != transactionId ||
                 !Text(root, "val_id", out var actualValidation) || actualValidation != validationId ||
                 !Text(root, "currency_type", out var currency) || currency != "BDT" ||
-                !Amount(root, "currency_amount", out var parsed) || parsed != paisa / 100m)
+                !AmountPaisa(root, "currency_amount", out var parsed) || parsed != paisa)
                 return SandboxValidationResult.Rejected;
             // If the provider also returns alternate BDT amount/currency or store fields,
             // inconsistent values must not be ignored.
             if ((root.TryGetProperty("currency", out _) && (!Text(root, "currency", out var baseCurrency) || baseCurrency != "BDT")) ||
-                (root.TryGetProperty("amount", out _) && (!Amount(root, "amount", out var baseParsed) || baseParsed != paisa / 100m)) ||
+                (root.TryGetProperty("amount", out _) && (!AmountPaisa(root, "amount", out var baseParsed) || baseParsed != paisa)) ||
                 (root.TryGetProperty("store_id", out _) && (!Text(root, "store_id", out var actualStore) || actualStore != storeId)))
                 return SandboxValidationResult.Rejected;
             if (!LowRisk(root)) return SandboxValidationResult.Review;
@@ -96,14 +95,49 @@ public sealed class SandboxOrderValidator : IDisposable
         catch (JsonException) { return SandboxValidationResult.Rejected; }
     }
 
-    // Indexed provider documentation describes amount as decimal and risk as integer;
-    // support either JSON numbers or strings while remaining fail-closed on unknown forms.
-    private static bool Amount(JsonElement root, string name, out decimal value)
+    // Compare exact integer paisa; decimal conversion can round long fractional inputs.
+    // Accept non-negative plain decimal numbers or strings, with only zero digits
+    // beyond two fractional places. Exponents and other formats are rejected until
+    // the provider contract and behavior are independently verified.
+    private static bool AmountPaisa(JsonElement root, string name, out long value)
     {
         value = 0;
         if (!root.TryGetProperty(name, out var element)) return false;
-        if (element.ValueKind == JsonValueKind.Number) return element.TryGetDecimal(out value);
-        return element.ValueKind == JsonValueKind.String && decimal.TryParse(element.GetString(), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value);
+        var text = element.ValueKind switch
+        {
+            JsonValueKind.Number => element.GetRawText(),
+            JsonValueKind.String => element.GetString(),
+            _ => null
+        };
+        if (string.IsNullOrEmpty(text) || text.Length > 64) return false;
+        long whole = 0, fraction = 0;
+        var integerDigits = 0;
+        var fractionalDigits = 0;
+        var afterPoint = false;
+        foreach (var c in text)
+        {
+            if (c == '.' && !afterPoint && integerDigits > 0) { afterPoint = true; continue; }
+            if (c < '0' || c > '9') return false;
+            var digit = c - '0';
+            if (!afterPoint)
+            {
+                integerDigits++;
+                whole = whole * 10 + digit;
+                if (whole > 500_000) return false;
+            }
+            else
+            {
+                fractionalDigits++;
+                if (fractionalDigits <= 2) fraction = fraction * 10 + digit;
+                else if (digit != 0) return false;
+            }
+        }
+        if (integerDigits == 0 || (afterPoint && fractionalDigits == 0)) return false;
+        if (fractionalDigits == 1) fraction *= 10;
+        var result = whole * 100 + fraction;
+        if (result > 50_000_000) return false;
+        value = result;
+        return true;
     }
     private static bool LowRisk(JsonElement root)
     {
